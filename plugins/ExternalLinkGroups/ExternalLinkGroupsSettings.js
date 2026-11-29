@@ -11,11 +11,19 @@
  * and the icon cache is manipulated per row so a broken icon can be retried
  * without touching the domain list.
  *
+ * Because nothing is written until Save is pressed, the page owns the whole
+ * "have I saved yet" problem. It answers with one sticky save bar that appears
+ * on the first edit, states what changed, and offers Discard next to Save; a row
+ * that exists only in this tab is marked as such; Ctrl/Cmd+S saves from anywhere;
+ * and a pending draft warns before the tab closes. The long explanations live in
+ * disclosures under the controls they explain, so the page is short enough that
+ * the bar is rarely the only thing keeping Save in sight.
+ *
  * Failure modes handled here:
  *   - PluginApi / router missing → nothing registers, one console error.
  *   - no csLib                  → saves go to localStorage; the page says so.
- *   - server write failed       → inline alert, changes stay in the browser copy.
- *   - invalid or duplicate domain → row error, Save disabled.
+ *   - server write failed       → the bar says so, in the error tone.
+ *   - invalid or duplicate domain → row error, Save disabled with the reason.
  *   - library scan failed       → the suggestion panel says why and the manual
  *                                 add form keeps working.
  *
@@ -90,16 +98,140 @@
     return parsed.domains.length ? parsed.domains[0] : "";
   }
 
+  /** A draft row as the config entry it would write. */
+  function entryOf(row) {
+    return {
+      domains: S.parseDomainList(row && row.domain).domains,
+      enabled: !!(row && row.enabled),
+      separate: !!(row && row.separate),
+    };
+  }
+
   function serialize(rows) {
-    return JSON.stringify(
-      rows.map(function (row) {
-        return {
-          domains: S.parseDomainList(row.domain).domains,
-          enabled: !!row.enabled,
-          separate: !!row.separate,
-        };
+    return JSON.stringify(rows.map(entryOf));
+  }
+
+  /** The entries behind `savedRef` — never throws on a half-written value. */
+  function readSaved(text) {
+    try {
+      var parsed = JSON.parse(text);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch (err) {
+      return [];
+    }
+  }
+
+  /** A row's identity: the domains it lists, in the order it lists them. */
+  function keyOf(entry) {
+    return entry.domains.join("|");
+  }
+
+  /**
+   * What the draft changes, relative to the last saved state.
+   *
+   * The page needs more than "dirty": a row that is already on the server and a
+   * row that exists only in this tab look identical, and the list is the whole
+   * point of the page. So this returns one verdict per row — "new", "edited" or
+   * null — for the row to carry itself, plus the counts the save bar turns into
+   * a sentence.
+   *
+   * Order is compared on the sequence of domains that exist on both sides, so
+   * appending a row does not also report everything below it as moved.
+   */
+  function describeDraft(rows, savedText) {
+    var saved = readSaved(savedText);
+    var byKey = {};
+    saved.forEach(function (entry) {
+      if (entry && Array.isArray(entry.domains)) byKey[keyOf(entry)] = entry;
+    });
+
+    var marks = [];
+    var order = [];
+    var added = 0;
+    var edited = 0;
+    var seen = {};
+
+    rows.forEach(function (row) {
+      var entry = entryOf(row);
+      var key = keyOf(entry);
+      var match = byKey[key];
+      if (!match) {
+        added += 1;
+        marks.push("new");
+        return;
+      }
+      seen[key] = true;
+      order.push(key);
+      if (!!match.enabled !== entry.enabled || !!match.separate !== entry.separate) {
+        edited += 1;
+        marks.push("edited");
+        return;
+      }
+      marks.push(null);
+    });
+
+    var removed = saved.filter(function (entry) {
+      return entry && Array.isArray(entry.domains) && !seen[keyOf(entry)];
+    }).length;
+
+    var savedOrder = saved
+      .filter(function (entry) {
+        return entry && Array.isArray(entry.domains) && seen[keyOf(entry)];
       })
+      .map(keyOf);
+
+    var reordered = order.join("\n") !== savedOrder.join("\n");
+
+    return {
+      marks: marks,
+      added: added,
+      edited: edited,
+      removed: removed,
+      reordered: reordered,
+      count: added + edited + removed + (reordered ? 1 : 0),
+    };
+  }
+
+  /** The save bar's second half: what changed, in as few words as fit. */
+  function describeChanges(diff) {
+    var parts = [];
+    if (diff.added) parts.push(diff.added + " added");
+    if (diff.removed) parts.push(diff.removed + " removed");
+    if (diff.edited) parts.push(diff.edited + " edited");
+    if (diff.reordered) parts.push("reordered");
+    return parts.join(" \u00b7 ");
+  }
+
+  /**
+   * Drop an acknowledgement after a few seconds.
+   *
+   * The bar cannot simply vanish when a save succeeds: a save that reports
+   * nothing and disappears is indistinguishable from one that never ran. Errors
+   * are left alone — they are a state, not an acknowledgement, and they stay
+   * until the message is dismissed or the next save replaces it.
+   */
+  function useAutoClear(pair, ms) {
+    var value = pair[0];
+    var setValue = pair[1];
+
+    useEffect(
+      function () {
+        if (!value || value.kind === "error") return undefined;
+        var timer = setTimeout(function () {
+          setValue(null);
+        }, ms);
+        return function () {
+          clearTimeout(timer);
+        };
+      },
+      [value, ms, setValue]
     );
+  }
+
+  function isMac() {
+    var platform =
+      (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || "";
+    return /Mac|iPhone|iPad/.test(platform);
   }
 
   function IconPreview(props) {
@@ -177,9 +309,20 @@
     var newDomain = newPair[0];
     var setNewDomain = newPair[1];
 
-    var messagePair = useState(null); // { kind: "ok"|"error"|"info", text }
+    // One message at a time, and `where` decides which surface renders it: the
+    // add form, the suggestion list, the icons row, the page tail, or the save
+    // bar. A single notice parked at the bottom of the page — where it used to
+    // live — was off-screen for every action that produced it.
+    var messagePair = useState(null); // { kind: "ok"|"error"|"info", text, where }
     var message = messagePair[0];
     var setMessage = messagePair[1];
+    useAutoClear(messagePair, 6000);
+
+    // Clearing the configuration is destructive and irreversible, so the button
+    // asks once instead of writing on the first click.
+    var confirmPair = useState(false);
+    var confirming = confirmPair[0];
+    var setConfirming = confirmPair[1];
 
     var modePair = useState(Store.storageMode());
     var mode = modePair[0];
@@ -341,6 +484,10 @@
       return !!row.error;
     });
 
+    // Recomputed from the draft on every render, so the rows and the save bar can
+    // never disagree about what is unsaved.
+    var diff = describeDraft(draft, savedRef.current);
+
     var updateRow = useCallback(function (index, patch) {
       setDraft(function (rows) {
         return rows.map(function (row, i) {
@@ -412,7 +559,7 @@
 
         var result = validateDomain(newDomain, -1);
         if (result.error) {
-          setMessage({ kind: "error", text: result.error });
+          setMessage({ kind: "error", text: result.error, where: "add" });
           return;
         }
 
@@ -425,6 +572,7 @@
           setMessage({
             kind: "error",
             text: "At most " + S.MAX_DOMAINS + " domains — remove one before adding another.",
+            where: "add",
           });
           return;
         }
@@ -481,6 +629,7 @@
             text: result.overflow
               ? "At most " + S.MAX_DOMAINS + " domains — remove one before adding another."
               : "Those domains are already on the list.",
+            where: "list",
           });
           return;
         }
@@ -506,6 +655,7 @@
             (result.overflow
               ? " " + result.overflow + " did not fit under the " + S.MAX_DOMAINS + "-domain limit."
               : ""),
+          where: "list",
         });
       },
       [draft]
@@ -517,7 +667,7 @@
           return row.error || !S.parseDomainList(row.domain).domains.length;
         });
         if (invalid.length) {
-          setMessage({ kind: "error", text: "Fix the highlighted domains before saving." });
+          setMessage({ kind: "error", text: "Fix the highlighted domains before saving.", where: "bar" });
           return;
         }
 
@@ -540,10 +690,11 @@
             setDraft(toDraft(config));
             setMessage(
               result.ok
-                ? { kind: "ok", text: "Saved." }
+                ? { kind: "ok", text: "Saved.", where: "bar" }
                 : {
                     kind: "error",
                     text: "Saved in this browser only — Stash rejected the write. See the console.",
+                    where: "bar",
                   }
             );
           })
@@ -562,7 +713,8 @@
           var config = Store.get();
           savedRef.current = serialize(toDraft(config));
           setDraft(toDraft(config));
-          setMessage({ kind: "info", text: "Configuration cleared." });
+          setConfirming(false);
+          setMessage({ kind: "info", text: "Configuration cleared.", where: "tail" });
         })
         .finally(function () {
           if (mountedRef.current) setSaving(false);
@@ -574,8 +726,104 @@
       bumpRevision(function (n) {
         return n + 1;
       });
-      setMessage({ kind: "info", text: "Icon cache cleared; icons will be fetched again." });
+      setMessage({ kind: "info", text: "Icon cache cleared; icons will be fetched again.", where: "icons" });
     }, [bumpRevision]);
+
+    var onDiscard = useCallback(function () {
+      setDraft(toDraft({ domains: readSaved(savedRef.current) }));
+      setMessage(null);
+    }, []);
+
+    // Stash pins its own nav to the bottom of the viewport below the xl
+    // breakpoint, so a bar stuck at bottom: 0 lands behind it — the one width
+    // where the save button would be unreachable while scrolling. Measured
+    // rather than assumed: the nav is absent on wide screens and its height is
+    // Stash's to change.
+    var navPair = useState(0);
+    var navHeight = navPair[0];
+    var setNavHeight = navPair[1];
+
+    useEffect(function () {
+      function measure() {
+        var nav = document.querySelector(".top-nav");
+        var height = 0;
+        if (nav) {
+          var rect = nav.getBoundingClientRect();
+          var style = window.getComputedStyle(nav);
+          if (style.position === "fixed" && rect.bottom >= window.innerHeight - 1) {
+            height = Math.round(rect.height);
+          }
+        }
+        setNavHeight(height);
+      }
+
+      measure();
+      window.addEventListener("resize", measure);
+      return function () {
+        window.removeEventListener("resize", measure);
+      };
+    }, []);
+
+    // Refs, so the listeners below never need rebinding: a handler that captured
+    // `dirty` from an old render would either miss the keypress or double-fire.
+    var saveRef = useRef(onSave);
+    saveRef.current = onSave;
+    var blockedRef = useRef(false);
+    blockedRef.current = saving || hasRowError || !dirty;
+
+    /**
+     * Ctrl/Cmd+S.
+     *
+     * Half of "I forgot to save" is scroll position and the other half is muscle
+     * memory from every other editor with a save button. The sticky bar covers
+     * the first half; this covers the second from anywhere on the page.
+     */
+    useEffect(function () {
+      function onKeyDown(event) {
+        if (!(event.metaKey || event.ctrlKey) || event.shiftKey || event.altKey) return;
+        if (event.key !== "s" && event.key !== "S") return;
+        // Claim the shortcut even when there is nothing to write: otherwise a
+        // Ctrl+S on a clean page opens the browser's "save page" dialog, which
+        // reads as the page failing to notice the key at all.
+        event.preventDefault();
+        if (blockedRef.current) return;
+        saveRef.current();
+      }
+
+      window.addEventListener("keydown", onKeyDown);
+      return function () {
+        window.removeEventListener("keydown", onKeyDown);
+      };
+    }, []);
+
+    // A sticky bar only protects the visit that is still on screen. Closing the
+    // tab with a pending draft is the other way this page lost work.
+    useEffect(
+      function () {
+        if (!dirty) return undefined;
+        function warn(event) {
+          event.preventDefault();
+          event.returnValue = "";
+        }
+        window.addEventListener("beforeunload", warn);
+        return function () {
+          window.removeEventListener("beforeunload", warn);
+        };
+      },
+      [dirty]
+    );
+
+    // Editing again retires the previous save's report, so the bar goes back to
+    // describing the draft instead of an attempt that no longer applies.
+    useEffect(
+      function () {
+        if (!dirty) return;
+        setMessage(function (previous) {
+          return previous && previous.where === "bar" ? null : previous;
+        });
+      },
+      [dirty]
+    );
 
     var onRefreshIcon = useCallback(function (domain) {
       Icons.refresh(domain).then(function () {
@@ -651,7 +899,7 @@
       }
     } else {
       scanText =
-        "Not scanned yet. A scan reads the URL list of every performer, studio and group — press Scan library when you want suggestions. Nothing is written: results only fill the draft above.";
+        "Not scanned yet — the scan reads the URL list of every performer, studio and group, and ranks the domains they point at. Nothing is written until you save.";
     }
 
     var suggestionRows = suggestions.map(function (item) {
@@ -691,13 +939,38 @@
       );
     });
 
+    /** The one message, rendered on the surface that produced it. */
+    function notice(where) {
+      if (!message || message.where !== where) return null;
+      return h(
+        "p",
+        {
+          className: "elg-set__notice elg-set__notice--" + message.kind,
+          role: message.kind === "error" ? "alert" : "status",
+        },
+        message.text
+      );
+    }
+
+    var domainCount = 0;
+    draft.forEach(function (row) {
+      domainCount += S.parseDomainList(row.domain).domains.length;
+    });
+
+    var shortcut = isMac() ? "\u2318S" : "Ctrl S";
+
     var rows = draft.map(function (row, index) {
       var primary = primaryDomain(row);
+      var mark = diff.marks[index];
       return h(
         "li",
         {
           key: index,
-          className: "elg-set__row" + (row.error ? " elg-set__row--invalid" : "") + (row.enabled ? "" : " elg-set__row--off"),
+          className:
+            "elg-set__row" +
+            (mark ? " elg-set__row--" + mark : "") +
+            (row.error ? " elg-set__row--invalid" : "") +
+            (row.enabled ? "" : " elg-set__row--off"),
         },
         h(
           "div",
@@ -810,9 +1083,28 @@
       );
     });
 
+    // What the bar says, and in which tone. A message always wins: it reports the
+    // last attempt, and the draft summary would read as if nothing had happened.
+    // A row that cannot be saved replaces both — a disabled button with no stated
+    // reason is a failure this page has already had once.
+    var saveBarMessage = message && message.where === "bar" ? message : null;
+    var saveBarTitle;
+    var saveBarDetail = "";
+    if (hasRowError && dirty) {
+      saveBarTitle = "Fix the highlighted domain";
+      saveBarDetail = "Save is paused until it is valid";
+    } else if (saveBarMessage) {
+      saveBarTitle = saveBarMessage.text;
+    } else {
+      saveBarTitle = "Unsaved changes";
+      saveBarDetail = describeChanges(diff);
+    }
+    var saveBarTone = hasRowError && dirty ? "error" : saveBarMessage ? saveBarMessage.kind : "dirty";
+    var saveBarVisible = dirty || !!saveBarMessage;
+
     return h(
       "div",
-      { className: "elg-set" },
+      { className: "elg-set", style: { "--elg-nav-h": navHeight + "px" } },
       h(
         "header",
         { className: "elg-set__header" },
@@ -820,30 +1112,28 @@
         h(
           "p",
           { className: "elg-set__lede" },
-          "Promote the sites you actually use out of Stash's generic link menu. Each row gets its own button with that site's icon; put several domains in one row (x.com; twitter.com) when they are the same account and they share a single button. Clicking one link opens it directly, clicking several shows the list."
+          "The sites you actually use, promoted out of Stash's generic link menu. Each row is one button; list several domains in a row (x.com; twitter.com) when they are the same account — one link opens directly, several open the list."
         )
       ),
 
       h(
         "section",
-        { className: "elg-set__panel" },
-        h("h2", { className: "elg-set__heading" }, "Configured domains"),
+        { className: "elg-set__section", "aria-labelledby": "elg-set-domains" },
         h(
-          "ul",
-          { className: "elg-set__rules" },
-          h("li", null, h("strong", null, "Disabled"), " — the link is left to Stash, which shows it exactly as it did before this plugin."),
-          h("li", null, h("strong", null, "Enabled + separate"), " — own icon button, icon fetched and cached from the site."),
-          h("li", null, h("strong", null, "Enabled, not separate"), " — grouped into one “Configured links” button (no icon fetch)."),
-          h(
-            "li",
-            null,
-            h("strong", null, "Several domains in one row"),
-            " — separate them with “;” (x.com; twitter.com) when they are the same account: one button, the first domain's icon and label, and every link from both sites in one list."
-          )
+          "div",
+          { className: "elg-set__sectionHead" },
+          h("h2", { className: "elg-set__heading", id: "elg-set-domains" }, "Domains"),
+          draft.length
+            ? h(
+                "span",
+                { className: "elg-set__count", title: "At most " + S.MAX_DOMAINS + " domains" },
+                domainCount + " of " + S.MAX_DOMAINS
+              )
+            : null
         ),
 
         draft.length === 0
-          ? h("p", { className: "elg-set__empty" }, "No domains yet. Add one below — for example onlyfans.com — or pick one from the suggestions further down.")
+          ? h("p", { className: "elg-set__empty" }, "Nothing configured yet. Add a domain below — onlyfans.com, for example — or scan the library for suggestions.")
           : h(
               "div",
               { className: "elg-set__table" },
@@ -875,46 +1165,39 @@
           }),
           h(
             "button",
-            { type: "submit", className: "btn btn-sm btn-primary", disabled: !newDomain.trim() },
-            "Add domain"
+            { type: "submit", className: "btn btn-sm btn-secondary", disabled: !newDomain.trim() },
+            "Add"
+          )
+        ),
+        notice("add"),
+
+        h(
+          "details",
+          { className: "elg-set__help" },
+          h("summary", null, "What the two options do"),
+          h(
+            "ul",
+            { className: "elg-set__rules" },
+            h("li", null, h("strong", null, "Disabled"), " — the link is left to Stash, which shows it exactly as it did before this plugin."),
+            h("li", null, h("strong", null, "Enabled + separate"), " — own icon button, icon fetched and cached from the site."),
+            h("li", null, h("strong", null, "Enabled, not separate"), " — grouped into one “Configured links” button (no icon fetch)."),
+            h(
+              "li",
+              null,
+              h("strong", null, "Several domains in one row"),
+              " — separate them with “;” (x.com; twitter.com) when they are the same account: one button, the first domain's icon and label, and every link from both sites in one list."
+            )
           )
         )
       ),
 
       h(
         "section",
-        { className: "elg-set__panel" },
-        h("h2", { className: "elg-set__heading" }, "Suggested from your library"),
-        h(
-          "p",
-          { className: "elg-set__note" },
-          "Stash stores a URL list on every performer, studio and group. Scan library reads those lists on demand, drops the links that cannot be parsed and ranks what is left by how many links use each domain — so the sites your library actually links to can be added without typing them. Scanning is a click, not something this page does on open: it walks the whole library, and the result stays until you scan again. Adding a suggestion only fills in the draft above; nothing is saved until you press Save changes, and a domain you already configured keeps the flags you gave it."
-        ),
-        h(
-          "p",
-          { className: "elg-set__scan" + (scan.status === "error" ? " elg-set__scan--error" : ""), role: "status" },
-          scanText
-        ),
-        suggestions.length
-          ? h("ul", { className: "elg-set__suggest" }, suggestionRows)
-          : null,
+        { className: "elg-set__section", "aria-labelledby": "elg-set-suggest" },
         h(
           "div",
-          { className: "elg-set__actions elg-set__suggest-actions" },
-          suggestions.length
-            ? h(
-                "button",
-                {
-                  type: "button",
-                  className: "btn btn-sm btn-primary",
-                  disabled: scan.status === "scanning" || selectedDomains.length === 0,
-                  onClick: function () {
-                    addSuggested(selectedDomains);
-                  },
-                },
-                "Add selected" + (selectedDomains.length ? " (" + selectedDomains.length + ")" : "")
-              )
-            : null,
+          { className: "elg-set__sectionHead" },
+          h("h2", { className: "elg-set__heading", id: "elg-set-suggest" }, "Suggested from your library"),
           h(
             "button",
             {
@@ -931,70 +1214,186 @@
                 ? "Scan library"
                 : "Rescan library"
           )
+        ),
+        h(
+          "p",
+          { className: "elg-set__scan" + (scan.status === "error" ? " elg-set__scan--error" : ""), role: "status" },
+          scanText
+        ),
+        suggestions.length
+          ? h("ul", { className: "elg-set__suggest" }, suggestionRows)
+          : null,
+        suggestions.length
+          ? h(
+              "div",
+              { className: "elg-set__actions" },
+              h(
+                "button",
+                {
+                  type: "button",
+                  className: "btn btn-sm btn-primary",
+                  disabled: scan.status === "scanning" || selectedDomains.length === 0,
+                  onClick: function () {
+                    addSuggested(selectedDomains);
+                  },
+                },
+                "Add selected" + (selectedDomains.length ? " (" + selectedDomains.length + ")" : "")
+              )
+            )
+          : null,
+        notice("list"),
+        h(
+          "details",
+          { className: "elg-set__help" },
+          h("summary", null, "How the scan works"),
+          h(
+            "p",
+            { className: "elg-set__note" },
+            "Stash stores a URL list on every performer, studio and group. The scan reads those lists on demand, drops the links that cannot be parsed and ranks what is left by how many links use each domain. It is a click rather than something this page does on open, because it walks the whole library and most visits are about something else. Accepting a suggestion only fills in the draft above: a domain you already configured keeps the flags you gave it, and nothing reaches the server until you save."
+          )
         )
       ),
 
       h(
         "section",
-        { className: "elg-set__panel" },
-        h("h2", { className: "elg-set__heading" }, "Icons"),
-        h(
-          "p",
-          { className: "elg-set__note" },
-          "Icons come from the site's own /favicon.ico first, then DuckDuckGo, then Google. Only the source URL is cached (30 days for a hit, 6 hours for a miss) — the browser caches the image itself. A failed image falls through to the next source automatically. Both services answer “no icon for this site” with a 404 that still carries a picture, so DuckDuckGo's placeholder (a grey chevron) is recognised by its size and only used when nothing better loads — a site behind Cloudflare, for example, still gets its real icon from the next source."
-        ),
+        { className: "elg-set__section", "aria-labelledby": "elg-set-icons" },
         h(
           "div",
-          { className: "elg-set__actions" },
+          { className: "elg-set__sectionHead" },
+          h("h2", { className: "elg-set__heading", id: "elg-set-icons" }, "Icons"),
           h(
             "button",
             { type: "button", className: "btn btn-sm btn-secondary", onClick: onClearCache },
-            "Clear icon cache"
+            "Clear cache"
+          )
+        ),
+        h(
+          "p",
+          { className: "elg-set__note" },
+          "Fetched from the site's own /favicon.ico first, then DuckDuckGo, then Google — 30 days for a hit, 6 hours for a miss."
+        ),
+        notice("icons"),
+        h(
+          "details",
+          { className: "elg-set__help" },
+          h("summary", null, "Where icons come from"),
+          h(
+            "p",
+            { className: "elg-set__note" },
+            "Only the source URL is cached — the browser caches the image itself. A failed image falls through to the next source automatically. Both services answer “no icon for this site” with a 404 that still carries a picture, so DuckDuckGo's placeholder (a grey chevron) is recognised by its size and only used when nothing better loads — a site behind Cloudflare, for example, still gets its real icon from the next source."
           )
         )
       ),
 
-      message
-        ? h(
-            "div",
-            {
-              className: "elg-set__notice elg-set__notice--" + message.kind,
-              role: message.kind === "error" ? "alert" : "status",
-            },
-            message.text
-          )
-        : null,
-
       h(
-        "footer",
-        { className: "elg-set__footer" },
-        h(
-          "div",
-          { className: "elg-set__actions" },
-          h(
-            "button",
-            {
-              type: "button",
-              className: "btn btn-primary",
-              onClick: onSave,
-              disabled: saving || !dirty || hasRowError,
-            },
-            saving ? "Saving…" : dirty ? "Save changes" : "Saved"
-          ),
-          h(
-            "button",
-            { type: "button", className: "btn btn-secondary", onClick: onReset, disabled: saving },
-            "Clear configuration"
-          )
-        ),
+        "div",
+        { className: "elg-set__tail" },
         h(
           "p",
           { className: "elg-set__storage" },
           mode === "server"
             ? "Stored in Stash's plugin configuration (follows you across browsers)."
             : "CommunityScriptsUILibrary is not installed, so this is stored in this browser's localStorage only."
-        )
-      )
+        ),
+        confirming
+          ? h(
+              "div",
+              { className: "elg-set__confirm", role: "group", "aria-label": "Confirm clearing the configuration" },
+              h("span", { className: "elg-set__confirmText" }, "Clear every domain?"),
+              h(
+                "button",
+                { type: "button", className: "btn btn-sm btn-danger", onClick: onReset, disabled: saving },
+                "Clear"
+              ),
+              h(
+                "button",
+                {
+                  type: "button",
+                  className: "btn btn-sm btn-secondary",
+                  onClick: function () {
+                    setConfirming(false);
+                  },
+                },
+                "Cancel"
+              )
+            )
+          : h(
+              "button",
+              {
+                type: "button",
+                className: "elg-set__link",
+                onClick: function () {
+                  setMessage(null);
+                  setConfirming(true);
+                },
+              },
+              "Clear configuration"
+            )
+      ),
+      notice("tail"),
+
+      // The save bar. Sticky rather than fixed: it is the page's last child, so
+      // it sits at the end of the document and pins to the bottom of the viewport
+      // for every scroll position above that — no offsets to keep in sync with
+      // Stash's nav, and nothing overlaps when the page is short.
+      saveBarVisible
+        ? h(
+            "div",
+            {
+              className: "elg-set__save elg-set__save--" + saveBarTone,
+              role: "region",
+              "aria-label": dirty ? "Unsaved changes" : "Save result",
+            },
+            h(
+              "span",
+              { className: "elg-set__saveLabel", role: "status" },
+              h("strong", null, saveBarTitle),
+              saveBarDetail ? h("span", { className: "elg-set__saveDetail" }, saveBarDetail) : null
+            ),
+            h(
+              "div",
+              { className: "elg-set__saveActions" },
+              dirty ? h("kbd", { className: "elg-set__kbd" }, shortcut) : null,
+              dirty
+                ? h(
+                    "button",
+                    {
+                      type: "button",
+                      className: "btn btn-sm btn-secondary",
+                      onClick: onDiscard,
+                      disabled: saving,
+                    },
+                    "Discard"
+                  )
+                : null,
+              h(
+                "button",
+                {
+                  type: "button",
+                  className: "btn btn-sm btn-primary",
+                  onClick: onSave,
+                  disabled: saving || !dirty || hasRowError,
+                },
+                saving ? "Saving…" : "Save changes"
+              ),
+              saveBarMessage
+                ? h(
+                    "button",
+                    {
+                      type: "button",
+                      className: "elg-set__dismiss",
+                      title: "Dismiss",
+                      "aria-label": "Dismiss this message",
+                      onClick: function () {
+                        setMessage(null);
+                      },
+                    },
+                    "\u00d7"
+                  )
+                : null
+            )
+          )
+        : null
     );
   }
 

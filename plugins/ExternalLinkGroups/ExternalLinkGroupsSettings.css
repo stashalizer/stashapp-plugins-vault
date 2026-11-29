@@ -6,75 +6,113 @@
  * in the default light UI, Stash's dark theme and the Carbon Arc theme without
  * the plugin shipping its own palette.
  *
+ * Type is named in px, rhythm in rem. Stash's own root size is 14px under some
+ * themes and 16px under others, so the same 0.82rem note was 11.5px on one and
+ * 13px on the other — a difference that made the prose here hard to read for a
+ * reason no user could name. The page names its own steps instead; spacing stays
+ * in rem so it still follows the host's density.
+ *
+ * Layout: one column, sections divided by hairlines rather than nested cards, and
+ * the save bar as the last child of the page. The bar is `position: sticky`
+ * rather than fixed, so it needs no offset maths against Stash's nav and cannot
+ * cover anything when the page is short (see ExternalLinkGroupsSettings.js for
+ * when it is rendered at all).
+ *
  * License: AGPL-3.0
  */
 
 .elg-set {
+  --elg-fs-title: 22px;
+  --elg-fs-body: 14px;
+  --elg-fs-meta: 13px;
+  --elg-fs-micro: 11px;
+
+  /* Stash's default UI is Bootstrap 4 and defines none of the `--bs-*` variables
+     below, so every token needs a fallback that is literal about that baseline:
+     a dark canvas (#202b33) with near-white text (#f5f8fa) and Stash's own
+     primary (#137cbd). Themes built on Bootstrap 5 — Carbon Arc among them —
+     supply the variables and the fallbacks never apply. */
+  --elg-text: var(--bs-body-color, #f5f8fa);
+  --elg-muted: var(--bs-secondary-color, #9aa7ae);
+  --elg-rule: var(--bs-border-color, rgba(128, 128, 128, 0.3));
+  --elg-accent: var(--bs-primary, #137cbd);
+  --elg-danger: var(--bs-danger, #e46d75);
+  --elg-success: var(--bs-success, #7fb37f);
+  --elg-surface: var(--bs-body-bg, #202b33);
+
+  box-sizing: border-box;
   max-width: 940px;
-  padding: 1rem 1.25rem 3rem;
-  color: var(--bs-body-color, #212529);
+  margin: 0 auto;
+  padding: 1.75rem 1.25rem 2rem;
+  color: var(--elg-text);
+  font-size: var(--elg-fs-body);
+  line-height: 1.5;
+}
+
+/* --- header --------------------------------------------------------------- */
+
+.elg-set__header {
+  margin-bottom: 1.6rem;
 }
 
 .elg-set__title {
-  margin: 0 0 0.35rem;
-  font-size: 1.5rem;
+  margin: 0 0 0.4rem;
+  font-size: var(--elg-fs-title);
   font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 1.2;
 }
 
 .elg-set__lede {
-  max-width: 68ch;
-  margin: 0 0 1.25rem;
-  color: var(--bs-secondary-color, #6c757d);
-  font-size: 0.9rem;
+  max-width: 66ch;
+  margin: 0;
+  color: var(--elg-muted);
+  font-size: var(--elg-fs-body);
   line-height: 1.55;
 }
 
-.elg-set__panel {
-  margin-bottom: 1rem;
-  padding: 1rem 1.1rem;
-  border: 1px solid var(--bs-border-color, rgba(128, 128, 128, 0.25));
-  border-radius: 0.5rem;
+/* --- sections ------------------------------------------------------------- */
+
+.elg-set__section {
+  padding: 1.35rem 0 0.35rem;
+  border-top: 1px solid var(--elg-rule);
+}
+
+.elg-set__section:first-of-type {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.elg-set__sectionHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 0.85rem;
+  margin-bottom: 0.6rem;
 }
 
 .elg-set__heading {
-  margin: 0 0 0.6rem;
-  font-size: 0.78rem;
-  font-weight: 600;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--bs-secondary-color, #6c757d);
-}
-
-.elg-set__rules {
-  margin: 0 0 0.9rem;
-  padding-left: 1.1rem;
-  font-size: 0.82rem;
-  line-height: 1.6;
-  color: var(--bs-secondary-color, #6c757d);
-}
-
-.elg-set__rules strong {
-  color: var(--bs-body-color, #212529);
-  font-weight: 600;
-}
-
-.elg-set__empty {
   margin: 0;
-  font-size: 0.88rem;
-  color: var(--bs-secondary-color, #6c757d);
+  font-size: var(--elg-fs-micro);
+  font-weight: 600;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: var(--elg-muted);
 }
+
+/* Capacity, not decoration: the config has a hard domain limit and the page used
+   to explain it only in the error thrown after the limit was hit. */
+.elg-set__count {
+  font-size: var(--elg-fs-meta);
+  font-variant-numeric: tabular-nums;
+  color: var(--elg-muted);
+}
+
+/* --- domain table --------------------------------------------------------- */
 
 .elg-set__table {
-  border-top: 1px solid var(--bs-border-color, rgba(128, 128, 128, 0.25));
-}
-
-.elg-set__row {
-  display: grid;
-  grid-template-columns: minmax(210px, 1fr) minmax(190px, auto) 96px 118px;
-  align-items: center;
-  gap: 0.75rem;
-  padding: 0.55rem 0;
-  border-bottom: 1px solid var(--bs-border-color, rgba(128, 128, 128, 0.25));
+  border-top: 1px solid var(--elg-rule);
 }
 
 .elg-set__rows {
@@ -83,12 +121,33 @@
   list-style: none;
 }
 
+.elg-set__row {
+  display: grid;
+  grid-template-columns: minmax(190px, 1fr) minmax(176px, auto) 82px 110px;
+  align-items: center;
+  gap: 0.6rem;
+  min-height: 40px;
+  /* The marker for a row that is not on the server yet sits in this gutter, so
+     the row does not move when it appears. */
+  padding: 0.4rem 0 0.4rem 0.7rem;
+  border-bottom: 1px solid var(--elg-rule);
+  box-shadow: inset 2px 0 0 transparent;
+}
+
+.elg-set__row--new,
+.elg-set__row--edited {
+  box-shadow: inset 2px 0 0 var(--elg-accent);
+}
+
 .elg-set__row--head {
-  padding: 0.35rem 0;
-  font-size: 0.7rem;
-  letter-spacing: 0.06em;
+  min-height: 0;
+  padding-top: 0.4rem;
+  padding-bottom: 0.4rem;
+  font-size: var(--elg-fs-micro);
+  letter-spacing: 0.07em;
   text-transform: uppercase;
-  color: var(--bs-secondary-color, #6c757d);
+  color: var(--elg-muted);
+  box-shadow: none;
 }
 
 .elg-set__row--off .elg-set__cell--domain input {
@@ -96,7 +155,7 @@
 }
 
 .elg-set__row--invalid .elg-set__cell--domain input {
-  border-color: var(--bs-danger, #dc3545);
+  border-color: var(--elg-danger);
 }
 
 .elg-set__cell {
@@ -112,7 +171,7 @@
 .elg-set__cell--flags {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.35rem 0.9rem;
+  gap: 0.25rem 0.85rem;
 }
 
 .elg-set__cell--icon {
@@ -132,7 +191,7 @@
   align-items: center;
   gap: 0.35rem;
   margin: 0;
-  font-size: 0.82rem;
+  font-size: var(--elg-fs-meta);
   cursor: pointer;
   white-space: nowrap;
 }
@@ -159,7 +218,7 @@
   line-height: 1;
   /* Same contrast reasoning as the detail-page tile: the secondary token drops
      below AA on a light theme and under Carbon Arc. */
-  color: var(--bs-emphasis-color, #212529);
+  color: var(--elg-text);
   background-color: rgba(128, 128, 128, 0.16);
 }
 
@@ -169,15 +228,26 @@
 }
 
 .elg-set__error {
-  font-size: 0.74rem;
-  color: var(--bs-danger, #dc3545);
+  font-size: var(--elg-fs-micro);
+  color: var(--elg-danger);
 }
+
+.elg-set__empty {
+  margin: 0;
+  padding: 1.15rem 1rem;
+  border: 1px dashed var(--elg-rule);
+  border-radius: 4px;
+  color: var(--elg-muted);
+  font-size: var(--elg-fs-meta);
+}
+
+/* --- add form ------------------------------------------------------------- */
 
 .elg-set__add {
   display: flex;
   gap: 0.5rem;
-  max-width: 440px;
-  margin-top: 0.9rem;
+  max-width: 420px;
+  margin-top: 0.75rem;
 }
 
 .elg-set__add input {
@@ -185,20 +255,97 @@
   min-width: 0;
 }
 
+/* --- prose + disclosures -------------------------------------------------- */
+
 .elg-set__note {
-  margin: 0 0 0.7rem;
-  font-size: 0.82rem;
-  line-height: 1.6;
-  color: var(--bs-secondary-color, #6c757d);
+  margin: 0;
+  font-size: var(--elg-fs-meta);
+  line-height: 1.55;
+  color: var(--elg-muted);
 }
 
-/* Library scan: one status line (a live region, so it stays mounted across
-   states) plus one row per suggested domain. */
+.elg-set__rules {
+  margin: 0;
+  padding-left: 1.05rem;
+  font-size: var(--elg-fs-meta);
+  line-height: 1.6;
+  color: var(--elg-muted);
+}
+
+.elg-set__rules li + li {
+  margin-top: 0.25rem;
+}
+
+.elg-set__rules strong {
+  color: var(--elg-text);
+  font-weight: 600;
+}
+
+/* Long explanations, one click away, under the controls they explain. Keeping
+   them visible pushed the save button off the first screen for four rows. */
+.elg-set__help {
+  margin-top: 0.65rem;
+}
+
+.elg-set__help > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.1rem 0;
+  color: var(--elg-muted);
+  font-size: var(--elg-fs-meta);
+  cursor: pointer;
+  list-style: none;
+}
+
+.elg-set__help > summary::-webkit-details-marker {
+  display: none;
+}
+
+.elg-set__help > summary::marker {
+  content: "";
+}
+
+/* A chevron drawn from two borders: rotates in place, needs no icon font and
+   inherits the summary's colour in every theme. */
+.elg-set__help > summary::before {
+  content: "";
+  flex: none;
+  width: 5px;
+  height: 5px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: translateY(-1px) rotate(-45deg);
+  transition: transform 120ms ease-out;
+}
+
+.elg-set__help[open] > summary::before {
+  transform: translateY(-1px) rotate(45deg);
+}
+
+.elg-set__help > summary:hover {
+  color: var(--elg-text);
+}
+
+.elg-set__help > summary:focus-visible {
+  outline: 2px solid var(--elg-accent);
+  outline-offset: 3px;
+  border-radius: 2px;
+}
+
+.elg-set__help > .elg-set__note,
+.elg-set__help > .elg-set__rules {
+  margin-top: 0.55rem;
+  max-width: 72ch;
+}
+
+/* --- library scan --------------------------------------------------------- */
+
 .elg-set__scan {
-  margin: 0 0 0.7rem;
-  font-size: 0.8rem;
+  margin: 0 0 0.65rem;
+  font-size: var(--elg-fs-meta);
   line-height: 1.5;
-  color: var(--bs-secondary-color, #6c757d);
+  color: var(--elg-muted);
 }
 
 .elg-set__scan:empty {
@@ -206,23 +353,23 @@
 }
 
 .elg-set__scan--error {
-  color: var(--bs-danger, #dc3545);
+  color: var(--elg-danger);
 }
 
 .elg-set__suggest {
-  margin: 0 0 0.85rem;
+  margin: 0 0 0.7rem;
   padding: 0;
   list-style: none;
-  border-top: 1px solid var(--bs-border-color, rgba(128, 128, 128, 0.25));
+  border-top: 1px solid var(--elg-rule);
 }
 
 .elg-set__suggest-row {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto auto;
   align-items: center;
-  gap: 0.35rem 0.75rem;
-  padding: 0.4rem 0;
-  border-bottom: 1px solid var(--bs-border-color, rgba(128, 128, 128, 0.25));
+  gap: 0.3rem 0.75rem;
+  padding: 0.35rem 0 0.35rem 0.7rem;
+  border-bottom: 1px solid var(--elg-rule);
 }
 
 .elg-set__suggest-label {
@@ -237,14 +384,202 @@
 }
 
 .elg-set__suggest-count {
-  font-size: 0.76rem;
+  font-size: var(--elg-fs-micro);
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
-  color: var(--bs-secondary-color, #6c757d);
+  color: var(--elg-muted);
 }
 
-.elg-set__suggest-actions {
-  margin-top: 0.2rem;
+/* --- messages ------------------------------------------------------------- */
+
+.elg-set__notice {
+  margin: 0.6rem 0 0;
+  padding-left: 0.6rem;
+  border-left: 2px solid currentColor;
+  font-size: var(--elg-fs-meta);
+  line-height: 1.45;
+}
+
+.elg-set__notice--ok {
+  color: var(--elg-success);
+}
+
+.elg-set__notice--error {
+  color: var(--elg-danger);
+}
+
+.elg-set__notice--info {
+  color: var(--elg-muted);
+}
+
+/* --- page tail ------------------------------------------------------------ */
+
+.elg-set__tail {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem 1rem;
+  margin-top: 1.5rem;
+  padding-top: 0.85rem;
+  border-top: 1px solid var(--elg-rule);
+}
+
+.elg-set__storage {
+  margin: 0;
+  max-width: 60ch;
+  font-size: var(--elg-fs-micro);
+  color: var(--elg-muted);
+}
+
+.elg-set__confirm {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.elg-set__confirmText {
+  font-size: var(--elg-fs-meta);
+  color: var(--elg-danger);
+}
+
+.elg-set__link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--elg-muted);
+  font-size: var(--elg-fs-micro);
+  text-decoration: underline;
+  text-underline-offset: 0.18em;
+  cursor: pointer;
+}
+
+.elg-set__link:hover {
+  color: var(--elg-danger);
+}
+
+.elg-set__link:focus-visible {
+  outline: 2px solid var(--elg-accent);
+  outline-offset: 3px;
+  border-radius: 2px;
+}
+
+/* --- save bar ------------------------------------------------------------- */
+
+/* Last child of the page and `sticky`: it sits at the end of the document and
+   pins to the bottom of the viewport for every scroll position above that, so a
+   long domain list never hides the only way to save. The negative margins bleed
+   it back over the page's own padding, which is what makes it read as a bar
+   rather than a box inside the column. */
+.elg-set__save {
+  --elg-tone: var(--elg-accent);
+
+  position: sticky;
+  /* Set from the DOM when Stash's nav is pinned to the bottom of the viewport
+     (narrow screens); 0 everywhere else. */
+  bottom: var(--elg-nav-h, 0px);
+  z-index: 5;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem 1rem;
+  margin: 1.1rem -1.25rem -2rem;
+  padding: 0.7rem 1.25rem;
+  background: var(--elg-surface);
+  box-shadow:
+    0 -12px 24px -20px rgba(0, 0, 0, 0.65),
+    inset 0 2px 0 var(--elg-tone);
+  animation: elg-set-save-in 160ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.elg-set__save--error {
+  --elg-tone: var(--elg-danger);
+}
+
+.elg-set__save--ok {
+  --elg-tone: var(--elg-success);
+}
+
+.elg-set__save--info {
+  --elg-tone: var(--elg-muted);
+}
+
+@keyframes elg-set-save-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.elg-set__saveLabel {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.15rem 0.5rem;
+  min-width: 0;
+  font-size: var(--elg-fs-meta);
+}
+
+.elg-set__saveLabel strong {
+  font-size: var(--elg-fs-body);
+  font-weight: 600;
+}
+
+.elg-set__save--error .elg-set__saveLabel strong {
+  color: var(--elg-danger);
+}
+
+.elg-set__save--ok .elg-set__saveLabel strong {
+  color: var(--elg-success);
+}
+
+.elg-set__saveDetail {
+  color: var(--elg-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.elg-set__saveActions {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-left: auto;
+}
+
+.elg-set__kbd {
+  padding: 0.05rem 0.3rem;
+  border: 1px solid var(--elg-rule);
+  border-radius: 3px;
+  background: none;
+  color: var(--elg-muted);
+  font-family: inherit;
+  font-size: var(--elg-fs-micro);
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+.elg-set__dismiss {
+  padding: 0 0.2rem;
+  border: 0;
+  background: none;
+  color: var(--elg-muted);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.elg-set__dismiss:hover {
+  color: var(--elg-text);
+}
+
+.elg-set__dismiss:focus-visible {
+  outline: 2px solid var(--elg-accent);
+  outline-offset: 2px;
+  border-radius: 2px;
 }
 
 .elg-set__actions {
@@ -253,51 +588,22 @@
   gap: 0.5rem;
 }
 
-.elg-set__notice {
-  margin: 0.75rem 0 0;
-  padding: 0.55rem 0.8rem;
-  border: 1px solid var(--bs-border-color, rgba(128, 128, 128, 0.25));
-  border-radius: 0.4rem;
-  font-size: 0.84rem;
-}
-
-.elg-set__notice--ok {
-  border-color: var(--bs-success, #198754);
-  color: var(--bs-success, #198754);
-}
-
-.elg-set__notice--error {
-  border-color: var(--bs-danger, #dc3545);
-  color: var(--bs-danger, #dc3545);
-}
-
-.elg-set__notice--info {
-  color: var(--bs-secondary-color, #6c757d);
-}
-
-.elg-set__footer {
-  display: flex;
-  flex-direction: column;
-  gap: 0.6rem;
-  margin-top: 1rem;
-}
-
-.elg-set__storage {
-  margin: 0;
-  font-size: 0.76rem;
-  color: var(--bs-secondary-color, #6c757d);
-}
-
 /* The launcher in Settings > Tools is a `.setting` row drawn by Stash itself
    (see ExternalLinkGroupsSettings.js), so it needs no rules here: the plugin
    inherits Stash's padding, separator and heading size, and a theme that
    restyles those rows restyles this one with them. */
 
+/* --- narrow --------------------------------------------------------------- */
+
 @media (max-width: 760px) {
+  .elg-set {
+    padding: 1.25rem 1rem 1.5rem;
+  }
+
   .elg-set__row {
     grid-template-columns: 1fr;
     gap: 0.4rem;
-    padding: 0.7rem 0;
+    padding: 0.65rem 0 0.65rem 0.6rem;
   }
 
   .elg-set__row--head {
@@ -306,5 +612,28 @@
 
   .elg-set__cell--order {
     justify-content: flex-start;
+  }
+
+  .elg-set__save {
+    margin: 1rem -1rem -1.5rem;
+    padding: 0.6rem 1rem;
+  }
+
+  .elg-set__saveActions {
+    margin-left: 0;
+  }
+
+  .elg-set__kbd {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .elg-set__save {
+    animation: none;
+  }
+
+  .elg-set__help > summary::before {
+    transition: none;
   }
 }

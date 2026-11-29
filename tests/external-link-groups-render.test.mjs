@@ -158,11 +158,18 @@ function loadPlugin(urls, config) {
       patch,
     },
     localStorage,
+    // The settings page measures the height of Stash's bottom nav (so its sticky
+    // save bar never lands underneath it) and reads the platform for the
+    // shortcut hint. Neither can answer anything here, and neither needs to.
+    addEventListener() {},
+    removeEventListener() {},
+    getComputedStyle: () => ({ position: "static" }),
   };
 
   const sandbox = {
     window,
-    document: { body: {} },
+    document: { body: {}, querySelector: () => null },
+    navigator: { platform: "Win32" },
     console,
     setTimeout,
     clearTimeout,

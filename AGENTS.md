@@ -1266,6 +1266,52 @@ Items 1–3 and 6–8 were each a **separate fix commit** (`a55a166`, `a8426aa`,
   accepted the next batch is *not* pre-checked, so a second click is a decision
   rather than a reflex. Recomputed defaults would silently check the next five
   every time a row was added.
+- **Nothing is written until Save, so the page owns "have I saved?".** A draft
+  model has exactly one expensive failure — edit, scroll, leave — and this page
+  used to answer it with a button at the very bottom: 121 px below the fold with
+  four rows, and unreachable behind a scan result or a long list. Four things
+  fix it, and all four are load-bearing (v0.4.0):
+  - **A save bar that only exists while it has something to say.** Rendered when
+    `dirty` or when it carries the last save's message, never otherwise, so the
+    clean page has no permanent chrome. It states the change (`1 edited`,
+    `2 added · reordered`) rather than just "unsaved", because a row that is on
+    the server and one that exists only in this tab look identical.
+  - **`position: sticky`, not `fixed`.** The bar is the page's last child, so it
+    sits at the end of the document and pins to the bottom of the viewport for
+    every scroll position above that. No offsets to track against Stash's nav, and
+    nothing is covered at max scroll. Below the xl breakpoint **Stash pins its own
+    nav to the bottom of the viewport** (`.top-nav`, `fixed`, 50 px, z-index 1030),
+    so the bar's `bottom` comes from `--elg-nav-h`, measured from the DOM on mount
+    and resize — do not hardcode 0 or 50 px.
+  - **Per-row marks.** `describeDraft()` returns one verdict per row (`new` /
+    `edited` / null) plus added/removed/edited/reordered counts. The row paints a
+    2 px accent edge in a gutter that is always reserved (an inset shadow), so
+    nothing shifts when a row becomes dirty. Order is compared on the sequence of
+    domains present on **both** sides, otherwise appending a row reports every row
+    below it as moved.
+  - **Ctrl/Cmd+S** saves from anywhere (a ref, not a re-bound listener), and
+    `beforeunload` guards the tab while dirty. The shortcut is advertised in the
+    bar as `⌘S` / `Ctrl S`; it is the half of the problem scrolling cannot solve.
+  - **Discard sits next to Save.** A visible commit needs a visible way out that
+    is not "save junk". "Clear configuration" is destructive and no longer lives
+    beside Save: it is a quiet link at the page end with a two-step confirm.
+  - **Long prose lives in `<details>`** under the control it explains. Three
+    paragraphs of explanation is what pushed the button off the first screen; with
+    them collapsed, a four-row config fits above the fold.
+- **Type is named in px; rhythm stays in rem.** Stash's root size is 14 px under
+  Carbon Arc and 16 px in the default UI, so the same `0.82rem` note rendered at
+  11.5 px on one and 13 px on the other — unreadable for no reason the user could
+  name. `.elg-set` carries the steps (`--elg-fs-*`); spacing keeps following the
+  host's density.
+- **`--bs-*` variables do not exist in Stash's default UI.** It is Bootstrap 4
+  there, so `--bs-body-color` and friends are empty and every `var()` fallback
+  applies. Tune the fallbacks for that baseline explicitly — `#f5f8fa` text on
+  the `#202b33` canvas, muted `#9aa7ae`, `#137cbd` primary — otherwise the page
+  renders `#212529` on `#202b33`: an invisible `<h1>` and invisible `<strong>`
+  labels, which is exactly what shipped for one commit while this page was being
+  redesigned. Themes built on Bootstrap 5 (Carbon Arc) supply the variables and
+  the fallbacks never apply, which is why the bug is invisible on the machine
+  where the theme is installed.
 - **Coexistence with Carbon Arc is verified, not assumed.**
   `tests/plugin-coexistence.test.mjs` loads both plugins' real files into one
   sandbox in plugin-id order and asserts: both `PluginRoutes` and
@@ -1278,7 +1324,13 @@ Items 1–3 and 6–8 were each a **separate fix commit** (`a55a166`, `a8426aa`,
     `--bs-body-color`, `--bs-secondary-color`, `--bs-border-color`,
     `--bs-emphasis-color` and the semantic colours, so the same rules restyle
     correctly under it and under Stash's own themes. `--ca-*` only exists while
-    that theme is enabled.
+    that theme is enabled. Both halves of that sentence carry weight: the `--bs-*`
+    read is what adapts under a theme, and the fallback is what keeps the page
+    legible where nothing defines the variable (Stash's default UI).
+  - **Every `--bs-*` read goes through a `.elg-set` token** (`--elg-text`,
+    `--elg-muted`, `--elg-rule`, `--elg-accent`, `--elg-danger`,
+    `--elg-success`, `--elg-surface`). Repeating a fallback at each use site is
+    how the light-theme fallback and the dark-theme one drift apart.
   - **Inside a `.btn`, do not size by `em` alone.** Carbon Arc sets
     `.btn { font-size: 0.8125rem }`, so an em-based size shrinks ~19% there. The
     icon box should scale (it sits next to 1em FontAwesome glyphs and must track
@@ -1309,6 +1361,15 @@ Items 1–3 and 6–8 were each a **separate fix commit** (`a55a166`, `a8426aa`,
   the existing one without changing its flags, and that the notice asks for
   Save. Driving the page over the DevTools protocol is the cheap way to click
   the buttons and read the draft back without devtools-in-the-loop screenshots.
+  Save-bar check (v0.4.0, 2026-11-29): with a clean draft the bar is absent;
+  the first edit brings it in at the bottom of the viewport with the change
+  spelled out; a row error replaces its text with the reason and disables Save;
+  Discard restores the draft **and** the rows' marks without touching the config;
+  Ctrl/Cmd+S writes and shows "Saved." for six seconds; "Clear configuration"
+  asks once before clearing. Two traps found there: a `Page.reload` (or any
+  navigation) while the bar is up leaves the renderer paused on the
+  `beforeunload` guard, so discard first when driving the page; and the
+  `beforeunload` prompt itself is the intended behaviour, not a bug to remove.
 - **Files**: `ExternalLinkGroups.yml` · `ExternalLinkGroupsShared.js` (schema,
   domain normalization, partition, library aggregation and suggestions, icon
   candidate list) · `ExternalLinkGroupsStore.js` (csLib + localStorage) ·
