@@ -113,6 +113,12 @@ function loadBoth() {
     setAttribute(name, value) {
       this.attributes[name] = value;
     },
+    // ExternalLinkGroups writes and clears `data-elg-hide-urls` on <html>; the
+    // stub has to answer both or loading the plugin throws before its patch
+    // is registered.
+    removeAttribute(name) {
+      delete this.attributes[name];
+    },
   };
 
   /**
@@ -502,7 +508,24 @@ test("the plugin stylesheet stays inside its own selector prefix", () => {
 
   assert.ok(topLevel.length > 0, "selectors were parsed");
 
+  // One rule has to name Stash's own node (`.detail-item.urls`) to hide the
+  // studio URL row, so it cannot carry the `.elg-` prefix. It is gated by
+  // `html[data-elg-hide-urls]`, an attribute only this plugin writes and only
+  // from its own config, so it is inert in every install that has not switched
+  // the option on — the same guarantee the prefix gives the rest of the sheet.
+  // The second assertion keeps the exception from widening: a gated rule may
+  // only target that one row.
+  const GATED_BY_OUR_ATTRIBUTE = /^html\[data-elg-[a-z-]+\] \S/;
+
   for (const selector of topLevel) {
+    if (GATED_BY_OUR_ATTRIBUTE.test(selector)) {
+      assert.match(
+        selector,
+        /\.detail-item\.urls$/,
+        "a gated rule may only target the studio URL row: " + selector
+      );
+      continue;
+    }
     assert.match(selector, /^\.elg-/, "unscoped selector would leak into the theme: " + selector);
   }
 

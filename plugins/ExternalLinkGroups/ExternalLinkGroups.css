@@ -59,3 +59,21 @@
   margin-left: 1px;
   opacity: 0.8;
 }
+
+/**
+ * The URLs row under a studio's header, hidden on request.
+ *
+ * Stash renders it as `DetailItem id="urls"` in `StudioDetailsPanel`, and
+ * `DetailItem` writes its `id` straight into the class list, so the row is
+ * `.detail-item.urls` (trailing space included: `class="detail-item urls "`).
+ * Only the studio panel passes that id — the performer and group panels have
+ * no URLs row, and the scene page uses a different `details-list` structure —
+ * so this rule cannot hide a field anywhere else. The edit form's URLs field
+ * is a form control, not a detail item, and stays editable.
+ *
+ * The attribute is written by ExternalLinkGroups.js from the plugin's own
+ * `hideUrls` option; without it nothing changes here.
+ */
+html[data-elg-hide-urls] .detail-item.urls {
+  display: none;
+}

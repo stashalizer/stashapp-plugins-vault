@@ -299,6 +299,17 @@
     });
     var initialConfig = configPair[0];
 
+    // The one page-level option lives beside the row draft rather than inside
+    // it: `serialize`, `describeDraft` and the discard path all speak "a list
+    // of rows", and folding a boolean into that list would give every one of
+    // them a second shape to handle.
+    var hidePair = useState(initialConfig.hideUrls === true);
+    var hideUrls = hidePair[0];
+    var setHideUrls = hidePair[1];
+    var hideRef = useRef(hideUrls);
+    hideRef.current = hideUrls;
+    var savedHideRef = useRef(initialConfig.hideUrls === true);
+
     var draftPair = useState(function () {
       return toDraft(initialConfig);
     });
@@ -382,10 +393,14 @@
         .then(function (config) {
           if (!mountedRef.current) return;
           setMode(Store.storageMode());
-          // Do not clobber edits made while the async read was in flight.
-          if (serialize(draft) !== savedRef.current) return;
+          // Do not clobber edits made while the async read was in flight —
+          // including a flip of the page-level switch, which does not move the
+          // row draft and so would slip past a rows-only comparison.
+          if (serialize(draft) !== savedRef.current || hideRef.current !== savedHideRef.current) return;
           savedRef.current = serialize(toDraft(config));
+          savedHideRef.current = config.hideUrls === true;
           setDraft(toDraft(config));
+          setHideUrls(config.hideUrls === true);
         })
         .catch(function (err) {
           console.error("ExternalLinkGroups settings: load failed", err);
@@ -479,7 +494,7 @@
         });
     }, []);
 
-    var dirty = serialize(draft) !== savedRef.current;
+    var dirty = serialize(draft) !== savedRef.current || hideUrls !== savedHideRef.current;
     var hasRowError = draft.some(function (row) {
       return !!row.error;
     });
@@ -672,6 +687,7 @@
         }
 
         var config = S.sanitizeConfig({
+          hideUrls: hideUrls,
           domains: draft.map(function (row) {
             return {
               domains: S.parseDomainList(row.domain).domains,
@@ -687,7 +703,9 @@
             if (!mountedRef.current) return;
             setMode(result.mode);
             savedRef.current = serialize(toDraft(config));
+            savedHideRef.current = config.hideUrls === true;
             setDraft(toDraft(config));
+            setHideUrls(config.hideUrls === true);
             setMessage(
               result.ok
                 ? { kind: "ok", text: "Saved.", where: "bar" }
@@ -702,7 +720,7 @@
             if (mountedRef.current) setSaving(false);
           });
       },
-      [draft]
+      [draft, hideUrls]
     );
 
     var onReset = useCallback(function () {
@@ -712,7 +730,9 @@
           if (!mountedRef.current) return;
           var config = Store.get();
           savedRef.current = serialize(toDraft(config));
+          savedHideRef.current = config.hideUrls === true;
           setDraft(toDraft(config));
+          setHideUrls(config.hideUrls === true);
           setConfirming(false);
           setMessage({ kind: "info", text: "Configuration cleared.", where: "tail" });
         })
@@ -731,6 +751,7 @@
 
     var onDiscard = useCallback(function () {
       setDraft(toDraft({ domains: readSaved(savedRef.current) }));
+      setHideUrls(savedHideRef.current);
       setMessage(null);
     }, []);
 
@@ -1097,7 +1118,16 @@
       saveBarTitle = saveBarMessage.text;
     } else {
       saveBarTitle = "Unsaved changes";
-      saveBarDetail = describeChanges(diff);
+      // The row diff cannot describe the page-level switch, so it is named
+      // here instead of letting a switch-only change read as a bare
+      // "Unsaved changes" with no detail under it.
+      var detailParts = describeChanges(diff);
+      if (hideUrls !== savedHideRef.current) {
+        detailParts = [detailParts, hideUrls ? "URL list hidden" : "URL list shown"]
+          .filter(Boolean)
+          .join(" \u00b7 ");
+      }
+      saveBarDetail = detailParts;
     }
     var saveBarTone = hasRowError && dirty ? "error" : saveBarMessage ? saveBarMessage.kind : "dirty";
     var saveBarVisible = dirty || !!saveBarMessage;
@@ -1113,6 +1143,31 @@
           "p",
           { className: "elg-set__lede" },
           "The sites you actually use, promoted out of Stash's generic link menu. Each row is one button; list several domains in a row (x.com; twitter.com) when they are the same account — one link opens directly, several open the list."
+        )
+      ),
+
+      h(
+        "section",
+        { className: "elg-set__section", "aria-labelledby": "elg-set-page" },
+        h(
+          "div",
+          { className: "elg-set__sectionHead" },
+          h("h2", { className: "elg-set__heading", id: "elg-set-page" }, "Detail pages")
+        ),
+        h(
+          "div",
+          { className: "elg-set__option" },
+          h(Checkbox, {
+            label: "Hide the URLs list under the header",
+            title: "Stash prints a studio's whole URL list again below its header. The buttons above already open every one of those links.",
+            checked: hideUrls,
+            onChange: setHideUrls,
+          })
+        ),
+        h(
+          "p",
+          { className: "elg-set__hint" },
+          "Only the repeated list goes away: every link stays one click away in the icon buttons, and the URLs field in the edit form still works. Saving applies it without a reload."
         )
       ),
 

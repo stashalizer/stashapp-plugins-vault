@@ -44,6 +44,10 @@
   function clone(config) {
     return {
       version: config.version,
+      // Rebuilt by hand, so every field of the schema has to be listed here —
+      // a field that is dropped here is dropped from every `get()` and every
+      // write, and reads exactly like "the setting does not stick".
+      hideUrls: !!config.hideUrls,
       domains: config.domains.map(function (entry) {
         return {
           domains: entry.domains.slice(),

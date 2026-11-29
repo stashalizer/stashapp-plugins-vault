@@ -26,6 +26,11 @@
  * URLs open a dropdown listing them. That mirrors Stash's own `openIfSingle`
  * rule, applied per configured site instead of per icon.
  *
+ * The file has a second, smaller job: mirroring the `hideUrls` option onto
+ * `<html data-elg-hide-urls>`, which the stylesheet uses to hide the redundant
+ * URL list in the studio detail panel. See `applyHideUrls` below — it runs
+ * outside the patch so it does not depend on a detail page being mounted.
+ *
  * License: AGPL-3.0
  */
 (function () {
@@ -57,6 +62,38 @@
   var StashIcon = PluginApi.components && PluginApi.components.Icon;
 
   var hasDropdown = !!(Bootstrap && Bootstrap.Dropdown && Bootstrap.Dropdown.Toggle && ReactDOM);
+
+  /* --- the URLs row on studio pages -------------------------------------- */
+
+  /**
+   * Stash's studio detail panel prints the whole URL list again under the
+   * header, where the buttons above already carry every one of them. No
+   * setting of Stash's own hides a single detail row: `showAllDetails` only
+   * decides whether that panel starts expanded, and `compactExpandedDetails`
+   * only changes the header's width and label suffix. The row is therefore
+   * hidden with CSS, keyed off this attribute, and the attribute follows the
+   * config.
+   *
+   * This lives outside the patch and subscribes to the store for two reasons:
+   * the attribute has to be in place before the first studio page renders
+   * (`Store.get()` is already primed from localStorage when this file is
+   * parsed), and the settings page writes the flag while the detail page is
+   * not mounted.
+   */
+  function applyHideUrls(config) {
+    var root = document.documentElement;
+    if (!root) return;
+    if (config && config.hideUrls) root.setAttribute("data-elg-hide-urls", "");
+    else root.removeAttribute("data-elg-hide-urls");
+  }
+
+  applyHideUrls(Store.get());
+  Store.subscribe(applyHideUrls);
+  Store.load()
+    .then(applyHideUrls)
+    .catch(function (err) {
+      console.error("ExternalLinkGroups: could not read the URLs-row preference", err);
+    });
 
   function useConfig() {
     var pair = React.useState(function () {

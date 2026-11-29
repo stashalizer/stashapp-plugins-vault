@@ -9,12 +9,18 @@
  *
  *   {
  *     version: 1,
+ *     hideUrls: false,
  *     domains: [
  *       { domains: ["x.com", "twitter.com"], enabled: true,  separate: true  },
  *       { domains: ["onlyfans.com"],         enabled: true,  separate: true  },
  *       { domains: ["tiktok.com"],           enabled: false, separate: true  }
  *     ]
  *   }
+ *
+ * `hideUrls` is the one page-level flag: it hides the plain URL list Stash
+ * prints under a studio's header, which repeats what the icon buttons already
+ * show. It is deliberately not part of an entry — it is a decision about the
+ * page, not about one site.
  *
  * Each entry owns a **list** of domains. One domain is the common case; several
  * mean "these are the same account" — x.com and twitter.com — and produce a
@@ -111,7 +117,7 @@
   }
 
   function makeDefaultConfig() {
-    return { version: VERSION, domains: [] };
+    return { version: VERSION, hideUrls: false, domains: [] };
   }
 
   /**
@@ -263,6 +269,9 @@
    */
   function sanitizeConfig(raw) {
     var source = Array.isArray(raw) ? raw : raw && typeof raw === "object" ? raw.domains : null;
+    // `false` for the bare-array form: an array only ever described domains,
+    // and silently inventing a page preference for it would be a surprise.
+    var hideUrls = !Array.isArray(raw) && !!(raw && typeof raw === "object" && raw.hideUrls);
 
     var entries = [];
     var claimed = {};
@@ -288,7 +297,7 @@
       }
     }
 
-    return { version: VERSION, domains: entries };
+    return { version: VERSION, hideUrls: hideUrls, domains: entries };
   }
 
   function findEntry(config, domain) {

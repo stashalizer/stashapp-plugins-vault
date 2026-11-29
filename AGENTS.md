@@ -1122,7 +1122,8 @@ Items 1–3 and 6–8 were each a **separate fix commit** (`a55a166`, `a8426aa`,
   keep Stash's groups, its classes and its behaviour. Do not "simplify" this by
   re-rendering the three default groups here — that is how the two drift.
 - **Config key `ExternalLinkGroups`**, shape
-  `{ version: 1, domains: [{ domains: [hostname], enabled, separate }] }`. Each
+  `{ version: 1, hideUrls: false, domains: [{ domains: [hostname], enabled,
+  separate }] }`. Each
   entry owns a **list** of domains; one is the common case, several mean "the
   same account" (x.com and twitter.com) and render as a single button. Every
   hostname is normalized on read and write (`ExternalLinkGroupsShared.
@@ -1207,6 +1208,42 @@ Items 1–3 and 6–8 were each a **separate fix commit** (`a55a166`, `a8426aa`,
   alone keeps serving the wrong icon until their TTL expires. When every
   candidate fails the entry is cached as a negative and the button shows a
   letter tile.
+- **`hideUrls` hides the duplicate URL list Stash prints under a studio header**
+  (0.4.1). Stash has no switch for a single detail row: `showAllDetails` only
+  sets the panel's initial `collapsed` state, and `compactExpandedDetails` only
+  changes the header's `full-width` class (label suffix, one-column values).
+  The row comes from `StudioDetailsPanel`'s `<DetailItem id="urls" …>`, and
+  `DetailItem` writes its `id` straight into the class list, so the DOM is
+  `div.detail-item.urls` (with a trailing space). **Verified at v0.32.0 against
+  the live instance: studio page 1 renders `class="detail-item urls "`; the
+  performer and group panels pass no `id="urls"` and render no such row, and the
+  scene page uses a `details-list` structure with zero `detail-item` nodes** —
+  so the one rule cannot hide a field on any other page. Load-bearing details:
+  - **CSS, not a component patch.** `StudioDetailsPanel` is a
+    `PatchComponent`, and an `instead` that `cloneElement`s the original's
+    children to drop `props.id === "urls"` does work, but it bakes Stash's tree
+    shape into the plugin and fails silently when that shape changes. A class
+    selector is the public part of `DetailItem`.
+  - **Gated by `html[data-elg-hide-urls]`, written from the config.** The flag
+    is applied at script parse time from `Store.get()` (already primed from
+    localStorage), then subscribed, then reconciled with `Store.load()`, so the
+    switch works without a reload and the attribute is in place before the first
+    studio render. Applied outside the patch — a detail page may never mount.
+  - **`hideUrls` must survive both round-trips.** `Store.clone()` rebuilds the
+    config by hand and `sanitizeConfig()` rebuilds it again; a field missing
+    from either is dropped on every save and reads as "the setting does not
+    stick". `tests/external-link-groups.test.mjs` pins the flag through
+    `sanitizeConfig`; the array form of the config never implies it.
+  - **The settings page keeps it out of the row draft.** `toDraft` /
+    `serialize` / `describeDraft` speak "a list of rows", so the switch has its
+    own state, its own `savedHideRef`, and joins `dirty`, `onSave`,
+    `onDiscard` and `onReset` by hand. `onSave` must pass `hideUrls` into
+    `sanitizeConfig` or the next save silently turns the option off.
+  - **The plugin stylesheet is otherwise `.elg-`-prefixed**, and
+    `tests/plugin-coexistence.test.mjs` enforces it. This rule is the one
+    documented exception, and the test only admits a
+    `html[data-elg-…] …` selector whose target ends in `.detail-item.urls`, so
+    the exception cannot widen into a general Stash restyle.
 - **Click behaviour is per group**: one URL renders an `<a target="_blank">`
   (Stash's own `openIfSingle` rule, applied per site), several render Stash's
   dropdown markup (`external-links-button` + `minimal link`, menu portalled to

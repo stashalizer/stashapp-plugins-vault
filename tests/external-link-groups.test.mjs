@@ -127,9 +127,21 @@ test("sanitizeConfig accepts the old single-domain shape, a list and a delimited
     { domains: ["x.com", "twitter.com"], enabled: true, separate: true },
   ]);
 
-  assert.deepEqual(snap(S.sanitizeConfig(null)), { version: S.VERSION, domains: [] });
-  assert.deepEqual(snap(S.sanitizeConfig("nope")), { version: S.VERSION, domains: [] });
-  assert.deepEqual(snap(S.sanitizeConfig({ domains: "nope" })), { version: S.VERSION, domains: [] });
+  const empty = { version: S.VERSION, hideUrls: false, domains: [] };
+  assert.deepEqual(snap(S.sanitizeConfig(null)), empty);
+  assert.deepEqual(snap(S.sanitizeConfig("nope")), empty);
+  assert.deepEqual(snap(S.sanitizeConfig({ domains: "nope" })), empty);
+});
+
+test("sanitizeConfig carries the page-level hideUrls flag through a save", () => {
+  // The settings page saves the whole config, so a reader that drops the flag
+  // makes the switch look like it never sticks.
+  assert.equal(snap(S.makeDefaultConfig()).hideUrls, false);
+  assert.equal(snap(S.sanitizeConfig({ hideUrls: true, domains: [] })).hideUrls, true);
+  assert.equal(snap(S.sanitizeConfig({ hideUrls: "yes", domains: [] })).hideUrls, true);
+  assert.equal(snap(S.sanitizeConfig({ hideUrls: false, domains: [] })).hideUrls, false);
+  // The bare-array form predates the flag and never implied it.
+  assert.equal(snap(S.sanitizeConfig([{ domains: ["x.com"] }])).hideUrls, false);
 });
 
 test("sanitizeConfig gives a domain to the first row that claims it", () => {

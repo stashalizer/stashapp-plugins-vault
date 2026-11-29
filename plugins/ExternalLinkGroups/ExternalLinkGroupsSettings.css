@@ -200,6 +200,32 @@
   opacity: 0.5;
 }
 
+/* --- page-level options --------------------------------------------------- */
+
+/* A section that owns one switch rather than a table. The row checkboxes keep
+   `nowrap` so a table column stays one line per site; this one carries a
+   sentence, so it is allowed to wrap and takes the body step instead of meta. */
+.elg-set__option {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.5rem;
+}
+
+.elg-set__option .elg-set__check {
+  white-space: normal;
+  font-size: var(--elg-fs-body);
+  cursor: pointer;
+}
+
+.elg-set__hint {
+  max-width: 66ch;
+  margin: 0.45rem 0 0;
+  color: var(--elg-muted);
+  font-size: var(--elg-fs-meta);
+  line-height: 1.5;
+}
+
 .elg-set__icon {
   width: 20px;
   height: 20px;
