@@ -19,6 +19,9 @@ function main() {
             if (input.Args.mode === "generateVideo") {
                 return handleGenerateVideo();
             }
+            if (input.Args.mode === "cleanLinks") {
+                return handleCleanLinks();
+            }
         } catch (err) {
             return { Error: err.toString() };
         }
@@ -570,6 +573,211 @@ function handleGenerateVideo() {
 
     var queued = queueGenerate(collected.ids, options);
     var summary = "queued generate for " + queued + " scene(s) in one job, skipped " + skipped + " audio scene(s)";
+    log.Info("AudioSupport: " + summary);
+    return { Output: summary };
+}
+
+// ---------------------------------------------------------------------------
+// Soundtrack link cleanup
+// ---------------------------------------------------------------------------
+//
+// Links live on the VIDEO scene as custom_fields["BGM_<audioSceneId>"] = "1"
+// (see AudioSupportShared.js for why one key per target and never a JSON list).
+// Deleting or re-scanning an audio scene leaves those keys behind, and nothing
+// in Stash cleans them up, so this task removes the ones whose target is gone.
+//
+// It has to scan every scene: a custom field can be filtered by exact name
+// only, so there is no "has any BGM_ key" query. 500 scenes per page keeps it
+// to a dozen requests on a 6k library, and custom_fields is a small map.
+
+var LINK_PREFIX = "BGM_";
+var LINK_TARGET_CHUNK = 40;
+
+function isLinkKey(key) {
+    return typeof key === "string" &&
+        key.length > LINK_PREFIX.length &&
+        key.indexOf(LINK_PREFIX) === 0;
+}
+
+// The audio scene id a key points at, or null when the key is malformed
+// (e.g. "BGM_abc"). Malformed keys are removed too - they can never resolve.
+function linkTargetId(key) {
+    var id = key.substring(LINK_PREFIX.length);
+    // Canonical ids only (positive integer, no leading zeros), matching
+    // AudioSupportShared.normalizeId — anything else can never resolve to a
+    // scene, so it is treated as malformed and removed.
+    if (!/^[1-9][0-9]*$/.test(id)) {
+        return null;
+    }
+    return id;
+}
+
+// Which of these scene ids still exist, and which of them are audio-only.
+// findScene has no "in" form (IntCriterionInput takes a single Int), so the
+// ids are batched as aliased fields in one request per chunk.
+function resolveLinkTargets(ids) {
+    var existing = {};
+    var audio = {};
+    for (var start = 0; start < ids.length; start += LINK_TARGET_CHUNK) {
+        var chunk = ids.slice(start, start + LINK_TARGET_CHUNK);
+        var fields = [];
+        for (var i = 0; i < chunk.length; i++) {
+            fields.push('s' + i + ': findScene(id: "' + chunk[i] + '") { id files { video_codec width } }');
+        }
+        var query = "query AudioSupportLinkTargets { " + fields.join(" ") + " }";
+        var result = gql.Do(query, {});
+        for (var j = 0; j < chunk.length; j++) {
+            var node = result["s" + j];
+            if (node === undefined || node === null) {
+                continue;
+            }
+            var nodeId = String(node.id);
+            existing[nodeId] = true;
+            if (isAudioScene(node)) {
+                audio[nodeId] = true;
+            }
+        }
+    }
+    return { existing: existing, audio: audio };
+}
+
+function removeCustomFields(sceneId, keys) {
+    var mutation = "\
+mutation SceneUpdate($input: SceneUpdateInput!) {\
+  sceneUpdate(input: $input) {\
+    id\
+  }\
+}";
+    gql.Do(mutation, {
+        input: {
+            id: sceneId,
+            custom_fields: {
+                remove: keys
+            }
+        }
+    });
+}
+
+function handleCleanLinks() {
+    var args = input.Args || {};
+    var dryRun = asBool(args.dryRun, false);
+
+    var page = 1;
+    var perPage = 500;
+    var hasMore = true;
+    var total = 0;
+    var scanned = 0;
+    var holders = [];
+    var targetIds = [];
+
+    while (hasMore) {
+        var query = "\
+query FindScenes($filter: FindFilterType) {\
+  findScenes(filter: $filter) {\
+    count\
+    scenes {\
+      id\
+      custom_fields\
+    }\
+  }\
+}";
+        var result = gql.Do(query, { filter: { per_page: perPage, page: page } });
+        var findScenes = result.findScenes;
+        var scenes = findScenes.scenes;
+        total = findScenes.count;
+
+        if (scenes === undefined || scenes === null || scenes.length === 0) {
+            break;
+        }
+
+        for (var i = 0; i < scenes.length; i++) {
+            var scene = scenes[i];
+            var fields = scene.custom_fields;
+            if (fields === undefined || fields === null) {
+                continue;
+            }
+            var keys = [];
+            for (var key in fields) {
+                if (!isLinkKey(key)) {
+                    continue;
+                }
+                keys.push(key);
+                var targetId = linkTargetId(key);
+                if (targetId !== null && targetIds.indexOf(targetId) < 0) {
+                    targetIds.push(targetId);
+                }
+            }
+            if (keys.length > 0) {
+                holders.push({ id: String(scene.id), keys: keys });
+            }
+        }
+
+        scanned += scenes.length;
+        if (total > 0) {
+            log.Progress(Math.min(scanned / total, 0.9));
+        }
+
+        if (scenes.length < perPage) {
+            hasMore = false;
+        } else {
+            page++;
+        }
+    }
+
+    if (holders.length === 0) {
+        log.Info("AudioSupport: no soundtrack links found in " + scanned + " scene(s)");
+        return { Output: "no soundtrack links found (" + scanned + " scenes scanned)" };
+    }
+
+    var resolved = resolveLinkTargets(targetIds);
+    var removedKeys = 0;
+    var touchedScenes = 0;
+    var nonAudio = 0;
+
+    for (var h = 0; h < holders.length; h++) {
+        var holder = holders[h];
+        var dangling = [];
+        for (var k = 0; k < holder.keys.length; k++) {
+            var linkKey = holder.keys[k];
+            var id = linkTargetId(linkKey);
+            if (id === null) {
+                dangling.push(linkKey);
+                continue;
+            }
+            if (!resolved.existing[id]) {
+                dangling.push(linkKey);
+                continue;
+            }
+            if (!resolved.audio[id]) {
+                // Kept on purpose: the target exists, it just is not audio-only
+                // (an mp4 can be linked as a soundtrack). Report it, do not
+                // delete someone else's link.
+                nonAudio++;
+            }
+        }
+
+        if (dangling.length === 0) {
+            continue;
+        }
+
+        removedKeys += dangling.length;
+        touchedScenes++;
+
+        if (dryRun) {
+            log.Info("AudioSupport: dry run - would remove " + dangling.join(", ") + " from scene " + holder.id);
+            continue;
+        }
+
+        removeCustomFields(holder.id, dangling);
+        log.Info("AudioSupport: removed " + dangling.join(", ") + " from scene " + holder.id);
+    }
+
+    log.Progress(1);
+    var summary = (dryRun ? "dry run: would remove " : "removed ") +
+        removedKeys + " dangling link(s) from " + touchedScenes + " scene(s)";
+    if (nonAudio > 0) {
+        summary += "; " + nonAudio + " link(s) point at a scene that is not audio-only (kept)";
+    }
     log.Info("AudioSupport: " + summary);
     return { Output: summary };
 }
