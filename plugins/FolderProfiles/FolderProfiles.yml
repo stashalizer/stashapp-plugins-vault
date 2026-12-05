@@ -1,0 +1,39 @@
+name: Folder Profiles
+description: "Labels everything that lands in a folder from the folder names themselves. A scene, image or gallery saved under a performer or a studio's own name gets it applied as the scanner creates it, so x:/<performer>/<work>/file.mp4 arrives already labelled with no configuration at all. Only performers and studios are compared: folders are named after people and studios, and a folder that happens to be called New should not tag everything under it. Matching is exact and case-insensitive, entities marked ignore auto tag are skipped the way Stash's own auto-tag skips them, and a write only ever carries the fields it changes, which keeps it from clearing the tags another plugin's scan hook just added. Explicit rules cover folders that are not named after anything and are the only way tags are applied, a path tester previews both halves, and two tasks apply the result to what is already in the library. Requires CommunityScriptsUILibrary for the settings page; the scan hook reads the rules from the plugin configuration and needs no library."
+version: 0.3.1
+url: https://github.com/stashalizer/stashapp-plugins-vault
+# Without this Stash treats the exec script as a native binary and answers
+# "fork/exec ... is not a valid Win32 application" on every hook.
+interface: js
+exec:
+  - FolderProfilesHook.js
+hooks:
+  - name: Apply folder profiles on scan
+    description: Adds the tags, performers and studio configured for a path when the scanner creates a scene, image or gallery. Only the fields that change are sent, so tags written by another scan hook survive.
+    triggeredBy:
+      - Scene.Create.Post
+      - Image.Create.Post
+      - Gallery.Create.Post
+tasks:
+  - name: Preview folder profiles
+    description: Dry run over the whole library. Counts what the rules would change and logs the first matches, without writing anything.
+    defaultArgs:
+      mode: backfill
+      target: all
+      dryRun: true
+  - name: Apply folder profiles to the library
+    description: Writes the configured tags, performers and studio to every existing scene, image and gallery whose path matches a rule. Run the preview first.
+    defaultArgs:
+      mode: backfill
+      target: all
+      dryRun: false
+ui:
+  requires:
+    - CommunityScriptsUILibrary
+  javascript:
+    - FolderProfilesShared.js
+    - FolderProfilesStorage.js
+    - FolderProfilesSettings.js
+  css:
+    - FolderProfilesSettings.css
+# requires: CommunityScriptsUILibrary

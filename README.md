@@ -13,13 +13,14 @@ A collection of Stash plugins — player overlays, page additions, and one theme
 - **[Audio Support](#audio-support)** — plays audio files (mp3, flac, m4a, ogg, opus, wav) as scenes with a dedicated audio overlay, synced LRC lyrics, a play queue with auto-advance, and a browse page (by work / all / by tag).
 - **[Carbon Arc](#carbon-arc)** — a desktop-first dark theme: graphite surfaces, bone text, one low-chroma signal and monospaced numbers, with three signal colours and two card densities to choose from.
 - **[External Link Groups](#external-link-groups)** — puts the sites you actually use on their own icon buttons on performer, studio and group pages, with each site's favicon fetched and cached, one link opening directly and several opening a menu. A library scan suggests the domains you link to most, so you do not type them in one by one.
+- **[Folder Profiles](#folder-profiles)** — labels everything that lands in a folder from the folder names themselves: a scene saved under `<performer>/<work>/` picks up that performer as the scanner creates it, with nothing to configure. Explicit rules cover the folders that are not named after anything.
 
 ## Requirements (all plugins)
 
 - [Stash](https://github.com/stashapp/stash) (functionally tested against the v0.31.x line; see [Tested environment](#tested-environment) for the v0.32.0 status).
-- [CommunityScriptsUILibrary](https://github.com/stashapp/CommunityScripts/tree/main/plugins/CommunityScriptsUILibrary) (`csLib`) — **install this first.** QuestingAdventurer, MosaicFilter, and AudioSupport depend on it; their player overlays will not load without it. SceneVersions, SceneRotation, Carbon Arc and External Link Groups are standalone and do not require csLib.
+- [CommunityScriptsUILibrary](https://github.com/stashapp/CommunityScripts/tree/main/plugins/CommunityScriptsUILibrary) (`csLib`) — **install this first.** QuestingAdventurer, MosaicFilter, AudioSupport and Folder Profiles depend on it; their player overlays or settings pages will not load without it. SceneVersions, SceneRotation, Carbon Arc and External Link Groups are standalone and do not require csLib.
 - The full-page settings UIs additionally use Stash's built-in `PluginApi` (React + router), which ships with Stash — nothing extra to install. SceneVersions also uses `PluginApi` for its tab injection.
-- **Carbon Arc never needs csLib**, because its options are declared in the plugin manifest: Stash stores them in the plugin configuration itself, so a choice follows you to any browser. **External Link Groups** is the plugin that behaves the old way — with csLib its domain list lives in Stash's plugin configuration, without it in that browser's `localStorage`.
+- **Carbon Arc never needs csLib**, because its options are declared in the plugin manifest: Stash stores them in the plugin configuration itself, so a choice follows you to any browser. **External Link Groups** is the plugin that behaves the old way — with csLib its domain list lives in Stash's plugin configuration, without it in that browser's `localStorage`. **Folder Profiles cannot behave that way**: its scan hook runs in Stash's Goja runtime, which has no browser storage to read, so the rules have to be in the plugin configuration — and csLib is what lets the settings page write them with the session's credentials.
 
 ## Tested environment
 
@@ -43,10 +44,10 @@ Add this repository as a plugin source in Stash:
    ```
    https://stashalizer.github.io/stashapp-plugins-vault/main/index.yml
    ```
-3. Install **Questing Adventurer**, **Mosaic Filter**, **Scene Versions**, **Scene Rotation**, **Audio Support** and/or **Carbon Arc** from the list.
+3. Install **Questing Adventurer**, **Mosaic Filter**, **Scene Versions**, **Scene Rotation**, **Audio Support**, **External Link Groups**, **Folder Profiles** and/or **Carbon Arc** from the list.
 4. Make sure **CommunityScriptsUILibrary** is installed and enabled — the overlays depend on it (Audio Support's overlay and settings page both require it).
 
-QuestingAdventurer, MosaicFilter, and AudioSupport each appear in two places: a **player overlay** on every scene page, and a **settings/browse page** under **Settings → Tools → Scene Tools** (AudioSupport also adds a top-nav **Audio** entry). SceneVersions instead adds a **tab** to the scene page (no overlay, no settings page). SceneRotation adds a small control cluster in the player's top-right corner and rotates scene media wherever it appears — player, card preview, cover (no settings page). Carbon Arc adds no surface of its own: it restyles every existing one and declares its three options in the manifest, so they appear as tiles under **Settings → Plugins → Carbon Arc**.
+QuestingAdventurer, MosaicFilter, and AudioSupport each appear in two places: a **player overlay** on every scene page, and a **settings/browse page** under **Settings → Tools → Scene Tools** (AudioSupport also adds a top-nav **Audio** entry). SceneVersions instead adds a **tab** to the scene page (no overlay, no settings page). SceneRotation adds a small control cluster in the player's top-right corner and rotates scene media wherever it appears — player, card preview, cover (no settings page). Carbon Arc adds no surface of its own: it restyles every existing one and declares its three options in the manifest, so they appear as tiles under **Settings → Plugins → Carbon Arc**. External Link Groups and Folder Profiles add a **settings page** under **Settings → Tools → Plugin tools** (`/plugins/externalurlgroups`, `/plugins/folderprofiles`); Folder Profiles also runs in the background on every scan, and both of its library-wide runs appear under **Settings → Tasks**.
 
 ---
 
@@ -416,6 +417,45 @@ Stash already collects every profile URL a performer or studio has. What it does
 
 ---
 
+## Folder Profiles
+
+Stash scans a file, creates the scene, and stops there. The tags, performers and studio are whatever the file happened to carry, so a library you organise by hand — `x:\<performer>\<work>\`, `x:\<studio>\<performer>\` — keeps producing unlabelled scenes that you then label one filter at a time. Folder Profiles closes that gap at the moment the object is created, and it does it **from the folder names**: a folder called `Erena` under a studio called `AnkiiMMD` is enough.
+
+### Features
+
+- **No configuration needed.** Every folder in the path is compared with the names of your performers and studios. Whatever it names is applied as the scanner creates the scene, image or gallery, so `x:/<performer>/<work>/file.mp4` arrives already labelled.
+- **Tags are never guessed.** Folders are named after people and studios; one that happens to be called `69` or `New` would tag everything under it, and a wrong tag on a whole folder costs more than a missing one. Tags are applied only where a rule names them on purpose.
+- **Exact, not fuzzy.** A folder has to carry the entity's own name, case-insensitively: `ivy` matches a performer called Ivy and deliberately does not match one called Poison Ivy. Entities you marked **ignore auto tag** are skipped, exactly as Stash's own auto-tag skips them.
+- **Applied during the scan, not after it.** The work runs from a `Scene.Create.Post` / `Image.Create.Post` / `Gallery.Create.Post` hook, so the file is labelled by the time the scan finishes and a card never appears blank. The two tasks exist for what is already in the library.
+- **Rules for the folders that are not names.** `x:\!audio\bgm` is not a performer, so an explicit rule can still name its tags, performers and studio. A rule matches a directory prefix (`x:/!audio` covers everything below it, and not `x:/!audio2`), wins the studio over detection, and adds its tags and performers to whatever the folder names found. **Tags are only ever applied this way.**
+- **It only writes what it changes.** A tag or performer that is already there is merged, not replaced, and a field that needs no change is left out of the update entirely. That is not politeness — Stash reads `tag_ids: null` as "clear the tags", which is how a plugin that always sends the field silently deletes what another scan hook just wrote. This one sends no mutation at all when an object already matches.
+- **A studio you picked stays picked.** By default a profile only fills a studio when there is none; the same switch exists for performers, where the default is to merge rather than replace.
+- **A path tester that runs the real thing.** Paste a path and the page shows both halves: which folder names match something in your library, and which rules win — the same `detectFromPath` and `planFor` the hook runs, so the preview cannot drift from the scan.
+- **Two library-wide runs.** *Preview folder profiles* is a dry run that counts what would change and writes nothing; *Apply folder profiles to the library* does it. Both report into **Settings → Logs** (lines starting with `FolderProfiles`).
+
+### How to use it
+
+1. Install **Folder Profiles** from the source list and enable it (csLib is required for the settings page).
+2. Open **Settings → Tools → Plugin tools → Folder Profiles** (or `/plugins/folderprofiles`).
+3. Leave **Detect from folder names** as it is, or switch off the kinds you do not want applied. "The file name too" is off by default, because a file name is far more likely to contain a word that happens to be a tag.
+4. Paste a real path into **Test a path** and press **Check against the library**: it names the folder matches and the rules that win before anything is saved.
+5. **Save**, then scan. New scenes, images and galleries are labelled as they are created.
+6. For what is already there, run **Settings → Tasks → Preview folder profiles** first, read the counts in **Settings → Logs**, then run **Apply folder profiles to the library**.
+7. Add an **explicit rule** only for a folder that is not named after anything in the library — `x:\!audio\bgm`, `x:\!joi`.
+
+### Known limitations
+
+- **Exact names only.** A folder has to carry the performer, studio or tag name itself; aliases are not matched, and neither is a shortened form. Add a rule for those.
+- **A short or common folder name can still match by accident.** A folder literally called `New` is a performer as far as the plugin is concerned. Mark the entity **ignore auto tag** to opt it out, or switch that kind of detection off.
+- **Rules are prefixes, not patterns.** No wildcards, no regex, no per-file rules — a folder and everything below it. A file that matches several rules gets the union of their tags and performers; its studio comes from the most specific rule that names one, and a rule's studio beats a detected one.
+- **The hook runs on create, not on update.** Re-scanning a scene that already exists does not re-apply anything, which is why the backfill task exists. Renaming a folder does not re-tag what was already scanned under the old path.
+- **Images are not scanned below `image_exclude` paths.** Stash's own exclusion list wins — with `x:\!audio` in `image_exclude`, a cover image next to your audio files is never ingested and there is no image to label. That is Stash's filter, not the plugin's.
+- **A log level of `warn` or `error` hides the task reports.** The counts are written at info level, so a quiet log makes a run look like it did nothing.
+- **Requires CommunityScriptsUILibrary for the settings page.** The scan hook reads the rules from the plugin configuration and works without it, but nothing can configure them — or preview a path — without the page.
+- **Verified live on Stash v0.32.0, 2026-12-05.** Detection was exercised against a running instance with no rules at all: a file in `x:\!audio\Erena\` came out with the performer Erena *and* the `Audio` tag Audio Support had written, a file in `x:\!audio\AnkiiMMD\` came out with that studio, and a file in `x:\!audio\69\` came out with **nothing** — a folder named after a tag is ignored by design. The tester resolved `x:\AnkiiMMD\Erena\clip.mp4` to both names, the settings page was rendered with and without Carbon Arc and at 375–1440px, the dry run was checked to write nothing, and the suites in `tests/` cover the matcher, detection, the write plan, the hook's GraphQL calls and the settings page itself.
+
+---
+
 ## Repository layout
 
 ```
@@ -427,6 +467,7 @@ plugins/                    # one subdirectory per plugin
   AudioSupport/             # manifest + JS/CSS assets + backend hook
   CarbonArc/                # theme: stylesheet + bundled latin/CJK fonts + config helper + settings page
   ExternalLinkGroups/       # detail-title button patch + settings page
+  FolderProfiles/           # backend scan hook + settings page with a path tester
 build_site.sh               # zips each plugin and generates index.yml
 scripts/sync_labels.py      # creates/updates issue labels from .github/labels.json
 .github/workflows/          # deploys the source index to GitHub Pages

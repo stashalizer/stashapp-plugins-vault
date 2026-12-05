@@ -31,10 +31,10 @@ Cross-plugin invariants worth stating once:
   card is Stash's scraping and duplicate-checking, and four plugin rows in it
   read as four more Stash features. Both cards render their native entries the
   same way (`div.setting > div > h3 > a > button.btn.btn-primary`), which is the
-  element the plugin rows copy. QuestingAdventurer, MosaicFilter, AudioSupport
-  and ExternalLinkGroups therefore append a group at the bottom of the "Tools"
-  card: a caption row (`data-plugin-tools-label`, a `.setting` whose only
-  content is a `.sub-heading`) plus `.setting` rows, inside one
+  element the plugin rows copy. QuestingAdventurer, MosaicFilter, AudioSupport,
+  ExternalLinkGroups and FolderProfiles therefore append a group at the bottom of
+  the "Tools" card: a caption row (`data-plugin-tools-label`, a `.setting` whose
+  only content is a `.sub-heading`) plus `.setting` rows, inside one
   `div[data-plugin-tools]`. The section patch fires twice per render (1st =
   "Tools", 2nd = "Scene Tools"), so the gate is the **odd** call; flipping it
   moves the group back into "Scene Tools". Each plugin runs the same
@@ -119,7 +119,7 @@ plugins/<PluginId>/
   <PluginId>Store.js        # optional config helper, no player surface (CarbonArc, ExternalLinkGroups)
   <PluginId>Icons.js        # optional icon resolver + cache (ExternalLinkGroups only)
   <PluginId>Scan.js         # optional read-only GraphQL sweep (ExternalLinkGroups only)
-  <PluginId>Hook.js         # optional backend Goja hook (AudioSupport only)
+  <PluginId>Hook.js         # optional backend Goja hook (AudioSupport, FolderProfiles)
   *.css
 build_site.sh               # zips each plugin + writes index.yml
 tests/*.test.mjs            # node:test suites for the pure module(s); stdlib only
@@ -199,6 +199,15 @@ AGENTS.md                   # architecture + conventions (this file)
   starts querying something new, teach the stub (and fix the failures it
   causes) rather than mocking around it — a stub that answers everything hides
   exactly the breakage it exists to catch.
+- **Folder Profiles has two suites, and they fail differently.**
+  `folder-profiles.test.mjs` drives the real hook with a stubbed `gql` that
+  **merges** every response whose needle matches — the hook fetches the config and
+  the object in one request, so first-match-wins would answer half of it — and
+  runs one table of paths through both copies of the matcher. `folder-profiles-render.test.mjs`
+  mounts the real settings page on a stub React that keeps **real state** for the
+  root component: a stub that ignores setters renders a page but never reaches the
+  state after the config loads, and that is exactly where the "Re-read the
+  library" bug lived. Nested components get inert hooks on purpose.
 - **Values that cross the sandbox boundary need `snap()`** (a JSON round-trip)
   before a `deepStrictEqual`: the sandbox has its own `Object`/`Array`
   prototypes and strict deep equality compares them.
@@ -890,13 +899,23 @@ Items 1–3 and 6–8 were each a **separate fix commit** (`a55a166`, `a8426aa`,
   argument, so the selector is (0,1,1) and outranks both `.form-control`
   (0,1,0) and bare `select` (0,0,1) whatever classes the markup carries; this
   is the only reason the caret survives, so do not "simplify" it to `select`.
-  **A state rule must restate the whole background, not just the image**:
-  `.form-control:disabled` and `.form-control.is-valid` are shorthands too, and
-  a longhand override left the glyph with `background-size: auto` and position
-  `0% 0%` (measured — the caret went back to the top-left corner). The two
+  **A state rule must restate the whole background, not just the image, in
+  every state** — `:hover`, `:focus`, `:disabled` and `.is-valid` alike:
+  `.form-control`, `.form-control:focus`, `.form-control:disabled` and
+  `.form-control.is-valid` are shorthands too, and so is `.btn-secondary:hover`
+  for Stash's page-size select, which is marked up
+  `<select class="btn-secondary form-control">`. A longhand override left the
+  glyph with `background-size: auto` and position `0% 0%` (measured — the caret
+  went back to the top-left corner), and once the hover rule brightened it the
+  `repeat` inherited from that shorthand tiled one 12 px caret into **three
+  33 px chevrons across the whole control** (2026-12-03, the page-size select on
+  every list page). Hover and focus therefore restate the caret at
+  `--ca-sunken` — the same ground the resting state and `.form-control:focus`
+  use, so a select does not lighten on hover and darken again on focus. The two
   `data:` images hold literal copies of `--ca-tx-3` (rest) and `--ca-tx-1`
   (hover/focus), because a `currentColor` stroke cannot live in a `data:` URL;
-  `tests/carbon-arc.test.mjs` fails on drift. List boxes (`[multiple]`, `size`)
+  `tests/carbon-arc.test.mjs` fails on drift, and its regex requires that
+  `background` declaration to stay on one line. List boxes (`[multiple]`, `size`)
   keep no caret — Stash's global rule paints one there too.
 - **The nav drops its labels between 1200 and 1490 CSS px.** Ten labelled items
   need ~1442 px at the theme's size (~1400 px even at Stash's 14 px), and Stash
@@ -1415,6 +1434,95 @@ Items 1–3 and 6–8 were each a **separate fix commit** (`a55a166`, `a8426aa`,
   `ExternalLinkGroups.js` (the component patch) ·
   `ExternalLinkGroupsSettings.js` + two stylesheets.
 
+## FolderProfiles
+
+- **One job**: label a scene, image or gallery the scanner has just created,
+  from its path. Two mechanisms, in this order of importance:
+  - **detection** (`detect: {performers, studios, filename}`) — every folder name
+    in the path is looked up by exact name and whatever it names is applied. No
+    configuration needed; this is the feature.
+  - **explicit rules** (`rules: [{id, name, enabled, paths, tags, performers,
+    studio}]`) — a directory-prefix escape hatch for folders that are not named
+    after anything (`!audio/bgm`, `!joi`), and **the only way tags are ever
+    applied**. A rule wins the studio; its tags and performers union with
+    whatever detection found.
+- **Detection compares performers and studios only, never tags.** Folders are
+  named after people and studios; a folder that happens to be called `69` or
+  `New` would tag everything under it, and one wrong tag on a whole folder costs
+  more than a missing one. `detect.tags` existed in 0.2.0 and was removed in
+  0.3.0 — `sanitizeConfig` drops the key rather than migrating it, so a stored
+  config keeps working.
+- **Detection is `modifier: EQUALS`**, which is Stash's own name filter and is
+  case-insensitive (verified v0.32.0). Aliases are deliberately *not* matched:
+  the folder has to carry the entity's own name, which is also what the settings
+  page previews, so the two surfaces cannot disagree. `ignore_auto_tag` is
+  honoured, the same opt-out Stash's auto-tag uses.
+- **One lookup request per object, not one per name.** `lookupMany` batches every
+  (kind, name) pair into a single document with aliased fields (`f0:
+  findPerformers(performer_filter: {name: {value: $v0, modifier: EQUALS}})`) and
+  caches the answers *including misses*, so a folder that matches nothing costs
+  one lookup for the whole run. That cache is per `main()` — Stash builds a fresh
+  Goja VM per call (`jsPluginTask.Start` → `javascript.NewVM()`), so nothing
+  survives to the next file, but a backfill run is one call and that is where it
+  pays off.
+- **The hook costs two requests, not three.** `hookQuery` puts
+  `configuration { plugins }` and `findScene(id:)` in **one** document: the config
+  is constant per scan and a separate read per created object was the largest
+  fixed cost. The statuses `disabled` / `not configured` therefore come back from
+  `apply`, not from `handleHook` — the hook no longer reads the config up front.
+  `readConfig()` still exists for the backfill task, which reads once per run.
+  The field lists (`SCENE_FIELDS` etc.) are shared by the by-id and page queries
+  so the two cannot drift apart.
+- **The backfill survives a bad object.** `runPass` catches per object (`failed`
+  in the summary) and per page (`stopped`, logged, partial report), and each kind
+  is caught separately in `handleBackfill`; the summary opens with `INCOMPLETE`
+  when anything failed. Without it one deleted scene at object 4000 aborted a
+  6000-object run and discarded the counts of the 3999 already written.
+- **Paging pins `sort: "id", direction: "ASC"`.** Stash's default order is
+  undocumented (measured: id ASC on v0.32.0) and this pass writes to the rows it
+  pages over; paging on a stable key is what guarantees no row is skipped.
+  `isDryRun` also accepts the string `"false"` that `runPluginTask(args_map:)`
+  can hand over — `!!"false"` is `true` and would silently dry-run a real request.
+- **Why the config is server-side.** The hook is a Goja `exec` script: no
+  `window`, no filesystem, no browser storage. `configuration { plugins }` is the
+  only place it can read the rules from, so there is no localStorage fallback and
+  `CommunityScriptsUILibrary` is a declared dependency — the page writes with
+  `csLib.setConfiguration` and reads the library for the tester with
+  `csLib.callGQL`. That is the opposite of ExternalLinkGroups, whose config is
+  browser-local when csLib is missing; do not "simplify" this one the same way,
+  or the hook will read nothing.
+- **The write discipline is the plugin.** `planWrite` returns only the keys that
+  change, and `apply` sends **no mutation at all** when the patch is empty. Stash
+  reads `tag_ids: null` as "clear the tags" (verified v0.32.0), which is exactly
+  how `defaultDataForPath` deleted the `Audio` tag AudioSupport had just written.
+  Any future change must keep all three rules: merge rather than replace tags and
+  performers, omit unchanged fields, skip the mutation when nothing differs.
+- **`interface: js` is load-bearing.** Without it Stash forks the exec script as
+  a native binary and every hook fails with "is not a valid Win32 application" —
+  the plugin looks installed and does nothing. The test suite asserts it.
+- **Matching is a directory boundary**, not a substring: `x:/!audio` covers
+  `x:/!audio/bgm/a.mp3` and must not cover `x:/!audio2/a.mp3`. Paths are stored
+  with forward slashes and compared lowercased; the deepest matching rule
+  supplies the studio, tags and performers union across every match. Detection
+  works on `pathNames`, which is the same idea one level down: deepest folder
+  first, drive letter and `.`/`..` dropped, duplicates collapsed.
+- **Two copies of the matcher.** The hook cannot load `FolderProfilesShared.js`
+  (no `window`), so `normalizePath` / `matchRules` / `planFor` / `pathNames` /
+  `detectFromPath` exist in both files. `tests/folder-profiles.test.mjs` runs one
+  table of paths and options through both and compares the answers — change one,
+  change both.
+- **Hook context carries only `id` and `type`** (`RegisterPostHooks` is called
+  with `input: nil`), so the hook re-queries the object. The backfill task passes
+  the row from its page query instead, which keeps a library-wide run at one
+  query per page rather than one per object.
+- **Task output goes to the log at info level.** `RunPluginTask` logs the
+  plugin's returned `Output` with `logger.Debugf`, so the page points the user at
+  Settings > Logs; a `loglevel` of warn or error hides it entirely.
+- **Images are filtered by Stash's `image_exclude`.** A cover image under an
+  excluded path is never ingested, so no `Image.Create.Post` fires and there is
+  nothing for a rule to label. That is Stash's filter, not a plugin bug — it cost
+  a debugging round on 2026-12-05 (`x:\!audio` is in that list).
+
 ## Conventions
 
 - One plugin per directory. No cross-plugin imports.
@@ -1476,6 +1584,7 @@ use a top-level component name:
 - `AudioSupport` — the AudioSupport plugin
 - `CarbonArc` — the CarbonArc theme plugin
 - `ExternalLinkGroups` — the ExternalLinkGroups plugin
+- `FolderProfiles` — the FolderProfiles plugin
 - `manifest` — `*.yml` plugin manifests
 - `site` — `build_site.sh`, `index.yml`, GitHub Pages publish
 - `ci` — `.github/workflows/`

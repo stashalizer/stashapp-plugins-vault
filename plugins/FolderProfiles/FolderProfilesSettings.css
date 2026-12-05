@@ -1,0 +1,404 @@
+/**
+ * Folder Profiles — settings page.
+ *
+ * Scoped to `.fp-` and defining its tokens on `.fp-page` rather than `:root`,
+ * so the sheet is inert on every other page and cannot fight a theme that
+ * remaps Bootstrap variables.
+ *
+ * Sizes are px on purpose: Stash's root font-size is 14px, so a rem value
+ * renders at 87.5% of what it says.
+ *
+ * Colors carry their own fallbacks because Stash's default UI is Bootstrap 4
+ * and defines no `--bs-*` variables at all — a page that reads them looks right
+ * under a Bootstrap 5 theme and paints #212529 on a #202b33 canvas everywhere
+ * else. Test UI work with Carbon Arc disabled.
+ *
+ * License: AGPL-3.0
+ */
+
+.fp-page {
+  --fp-text: var(--bs-body-color, #f5f8fa);
+  --fp-muted: var(--bs-secondary-color, #9aa7ae);
+  --fp-accent: var(--bs-primary, #137cbd);
+  --fp-surface: var(--bs-body-bg, #202b33);
+  --fp-raised: rgba(255, 255, 255, 0.04);
+  --fp-line: rgba(255, 255, 255, 0.12);
+  --fp-danger: #d9534f;
+  --fp-ok: #4caf7d;
+
+  max-width: 1000px;
+  padding: 16px 16px 96px;
+  color: var(--fp-text);
+}
+
+.fp-head {
+  margin-bottom: 20px;
+}
+
+.fp-title {
+  margin: 0 0 6px;
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1.25;
+}
+
+.fp-lede,
+.fp-hint,
+.fp-note {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--fp-muted);
+}
+
+.fp-note {
+  margin-top: 20px;
+  padding-top: 12px;
+  border-top: 1px solid var(--fp-line);
+}
+
+.fp-section {
+  margin-bottom: 24px;
+  padding-top: 16px;
+  border-top: 1px solid var(--fp-line);
+}
+
+.fp-section__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.fp-heading {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.fp-count {
+  font-size: 12px;
+  color: var(--fp-muted);
+  white-space: nowrap;
+}
+
+/* --- switches ---------------------------------------------------------- */
+
+.fp-switches {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 24px;
+}
+
+.fp-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.fp-switch input[type="checkbox"] {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: var(--fp-accent);
+  cursor: pointer;
+}
+
+.fp-switch__label {
+  color: var(--fp-text);
+}
+
+.fp-switch__label:empty {
+  display: none;
+}
+
+/* --- rules ------------------------------------------------------------- */
+
+.fp-rules {
+  display: grid;
+  gap: 12px;
+}
+
+.fp-rule {
+  padding: 12px;
+  border: 1px solid var(--fp-line);
+  border-radius: 8px;
+  background: var(--fp-raised);
+}
+
+.fp-rule--off {
+  opacity: 0.55;
+}
+
+.fp-rule__head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.fp-rule__name {
+  flex: 1 1 auto;
+  font-weight: 600;
+}
+
+.fp-rule__grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.fp-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.fp-label {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  color: var(--fp-muted);
+}
+
+.fp-input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 6px 8px;
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--fp-text);
+  background: var(--fp-surface);
+  border: 1px solid var(--fp-line);
+  border-radius: 6px;
+}
+
+.fp-input::placeholder {
+  color: var(--fp-muted);
+  opacity: 0.8;
+}
+
+.fp-input:focus {
+  outline: none;
+  border-color: var(--fp-accent);
+  box-shadow: 0 0 0 2px rgba(19, 124, 189, 0.25);
+}
+
+.fp-textarea {
+  resize: vertical;
+  min-height: 48px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+}
+
+.fp-hint {
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.fp-error {
+  margin: 10px 0 0;
+  font-size: 12px;
+  color: var(--fp-danger);
+}
+
+.fp-empty {
+  margin: 0 0 12px;
+  padding: 12px;
+  font-size: 13px;
+  color: var(--fp-muted);
+  border: 1px dashed var(--fp-line);
+  border-radius: 8px;
+}
+
+/* --- buttons ----------------------------------------------------------- */
+
+.fp-btn {
+  padding: 5px 12px;
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--fp-text);
+  background: transparent;
+  border: 1px solid var(--fp-line);
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.fp-btn:hover:not(:disabled) {
+  border-color: var(--fp-accent);
+}
+
+.fp-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.fp-btn--add {
+  margin-top: 12px;
+}
+
+.fp-btn--primary {
+  color: #fff;
+  background: var(--fp-accent);
+  border-color: var(--fp-accent);
+}
+
+.fp-btn--primary:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.fp-btn--danger {
+  margin-left: auto;
+  color: var(--fp-danger);
+  border-color: transparent;
+}
+
+.fp-btn--danger:hover:not(:disabled) {
+  border-color: var(--fp-danger);
+}
+
+/* --- path tester ------------------------------------------------------- */
+
+.fp-probe {
+  margin-top: 10px;
+  padding: 10px 12px;
+  font-size: 13px;
+  border-left: 2px solid var(--fp-line);
+  border-radius: 0 6px 6px 0;
+  background: var(--fp-raised);
+}
+
+.fp-probe--hit {
+  border-left-color: var(--fp-ok);
+}
+
+.fp-probe__line {
+  margin: 0 0 4px;
+}
+
+.fp-probe__line:last-child {
+  margin-bottom: 0;
+}
+
+.fp-probe__line--muted {
+  color: var(--fp-muted);
+}
+
+.fp-probe__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-top: 10px;
+}
+
+.fp-probe__actions .fp-hint {
+  flex: 1 1 240px;
+}
+
+.fp-probe__head {
+  margin: 0 0 6px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--fp-muted);
+}
+
+.fp-probe__list {
+  display: grid;
+  gap: 2px;
+  margin: 0 0 14px;
+}
+
+.fp-probe__list:last-child {
+  margin-bottom: 0;
+}
+
+.fp-probe__row {
+  display: grid;
+  grid-template-columns: 92px minmax(0, 1fr);
+  gap: 8px;
+  font-size: 13px;
+}
+
+.fp-probe__row dt {
+  font-weight: 600;
+  color: var(--fp-muted);
+}
+
+.fp-probe__row dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.fp-hint--block {
+  margin-top: 8px;
+  max-width: 72ch;
+}
+
+/* --- save bar ---------------------------------------------------------- */
+
+.fp-savebar {
+  position: sticky;
+  bottom: 0;
+  z-index: 10;
+  margin: 0 -16px -96px;
+  padding: 10px 16px;
+  background: var(--fp-surface);
+  border-top: 1px solid var(--fp-line);
+  box-shadow: 0 -8px 24px rgba(0, 0, 0, 0.25);
+}
+
+/* Stash moves `.top-nav` to `position: fixed; bottom: 0; height: 50px` at the
+ * **sm** breakpoint (measured on v0.32.0: at 576px the nav is at the top, at
+ * 575px it is at the bottom, 751..800 in an 800px viewport). Below that the bar
+ * has to sit above it; above it the nav is at the top and an offset would leave
+ * a 50px dead strip under the bar. */
+@media (max-width: 575.98px) {
+  .fp-savebar {
+    bottom: 50px;
+  }
+}
+
+.fp-savebar__inner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  max-width: 1000px;
+  margin: 0 auto;
+}
+
+.fp-savebar__text {
+  min-width: 0;
+}
+
+.fp-savebar__actions {
+  display: flex;
+  gap: 8px;
+}
+
+.fp-msg {
+  margin: 0;
+  font-size: 13px;
+}
+
+.fp-msg--ok {
+  color: var(--fp-ok);
+}
+
+.fp-msg--error {
+  color: var(--fp-danger);
+}
