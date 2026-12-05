@@ -347,9 +347,12 @@ test("filling the folder enables Save, which writes the whole config once", asyn
   assert.equal(config.version, 3);
 });
 
-test("Re-read the library really re-reads", async () => {
-  // The regression this file exists for: `loadLibraryIndex()` returned its
-  // memoized promise, so the button labelled "Re-read" never issued a request.
+test("every click resolves the path again, and never reads the whole library", async () => {
+  // The regression this file exists for: the loader memoized the library, so the
+  // button labelled "Re-read" never issued a second request. There is no cache
+  // now — the tester resolves the path the way the hook does — and this asserts
+  // both halves of that: one request per click, and a request shaped like the
+  // hook's `EQUALS` batch rather than an `allPerformers` sweep.
   const page = await mount({ enabled: true, rules: [] });
 
   const probe = findAll(page.tree, (node) => node.props.id === "fp-probe")[0];
@@ -362,9 +365,9 @@ test("Re-read the library really re-reads", async () => {
 
   button.props.onClick();
   await page.flush();
-  assert.equal(page.gqlCalls.length, 1, "the first click reads the library");
+  assert.equal(page.gqlCalls.length, 1, "the first click resolves the path");
 
-  // Re-read the tree: the label is part of what the test asserts.
+  // Re-read the tree: the handler is what the second click has to reach.
   const again = findAll(
     page.tree,
     (node) => node.type === "button" && /library/.test(String(node.props.children))
@@ -372,9 +375,38 @@ test("Re-read the library really re-reads", async () => {
   again.props.onClick();
   await page.flush();
 
-  assert.equal(page.gqlCalls.length, 2, "the second click must read the library again");
-  assert.equal(page.gqlCalls[1].query.includes("allPerformers"), true);
-  assert.equal(page.gqlCalls[1].query.includes("allTags"), false, "detection never asks about tags");
+  assert.equal(page.gqlCalls.length, 2, "the second click must resolve the path again");
+
+  const query = page.gqlCalls[1].query;
+  assert.equal(query.includes("allPerformers"), false, "no whole-library read");
+  assert.equal(query.includes("performer_filter"), true, "the hook's own EQUALS lookup");
+  assert.equal(query.includes("modifier: EQUALS"), true);
+  assert.equal(query.includes("studio_filter"), true);
+  // Two folders (AnkiiMMD, Erena) x two kinds (performers, studios).
+  assert.equal((query.match(/f\d+: find/g) || []).length, 4);
+  assert.deepEqual(snap(page.gqlCalls[1].variables), { v0: "Erena", v1: "AnkiiMMD", v2: "Erena", v3: "AnkiiMMD" });
+});
+
+test("the live region is the message, not the bar with its buttons", async () => {
+  const page = await mount({ enabled: true, rules: [] });
+
+  buttonByText(page.tree, "Add a folder rule").props.onClick();
+  await page.flush();
+
+  const bar = byClass(page.tree, "fp-savebar")[0];
+  assert.equal(bar.props.role, undefined, "a status region must not wrap the Save and Discard buttons");
+
+  const text = byClass(page.tree, "fp-savebar__text")[0];
+  assert.equal(text.props.role, "status", "the message itself is what gets announced");
+
+  // The per-rule switch has no visible label, so its accessible name cannot come
+  // from the label's text — and a `title` on the label is a Chrome fallback, not
+  // a promise.
+  const ruleSwitch = findAll(
+    page.tree,
+    (node) => node.type === "input" && node.props.type === "checkbox"
+  ).find((node) => node.props["aria-label"] === "Enable this rule");
+  assert.ok(ruleSwitch, "the rule switch carries an explicit aria-label");
 });
 
 test("a missing csLib leaves the page readable instead of throwing", async () => {

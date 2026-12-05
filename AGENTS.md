@@ -1511,6 +1511,23 @@ Items 1–3 and 6–8 were each a **separate fix commit** (`a55a166`, `a8426aa`,
   `detectFromPath` exist in both files. `tests/folder-profiles.test.mjs` runs one
   table of paths and options through both and compares the answers — change one,
   change both.
+- **The path tester resolves the path, it does not read the library.** `lookupPath`
+  builds the same aliased `EQUALS` batch the hook builds — 2 × folders fields —
+  so the preview cannot disagree with a scan and there is **no cache to go
+  stale**. An earlier version read `allPerformers`/`allStudios` once and kept it
+  for the visit; that is what made "Re-read the library" a lie, and the button is
+  now a plain "Check against the library" because there is nothing to invalidate.
+  Do not reintroduce a cache here without re-reading `tests/folder-profiles-render.test.mjs`.
+- **The save bar reserves its own measured height.** The page's `padding-bottom`
+  and the bar's negative `margin-bottom` both come from `barRef` + `ResizeObserver`
+  (`barHeight`), not from a constant. A constant held at the 51px bar measured on
+  2026-12-05 and would not have held once the status message wrapped to four
+  lines. `role="status"` sits on `.fp-savebar__text`, never on the bar itself —
+  a live region containing Save and Discard makes a screen reader read a control
+  group as status text.
+- **`cachedId` distinguishes "never looked up" (`undefined`) from "does not exist"
+  (`null`).** `idOf` resolves the first by issuing a one-name lookup, so a caller
+  that forgets to add a name to the batch cannot silently skip a real tag.
 - **Hook context carries only `id` and `type`** (`RegisterPostHooks` is called
   with `input: nil`), so the hook re-queries the object. The backfill task passes
   the row from its page query instead, which keeps a library-wide run at one

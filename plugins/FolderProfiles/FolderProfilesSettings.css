@@ -27,7 +27,9 @@
   --fp-ok: #4caf7d;
 
   max-width: 1000px;
-  padding: 16px 16px 96px;
+  /* The save bar's height is measured at runtime and reserved through an inline
+   * padding-bottom, so there is no constant here to fall out of sync with it. */
+  padding: 16px;
   color: var(--fp-text);
 }
 
@@ -353,7 +355,9 @@
   position: sticky;
   bottom: 0;
   z-index: 10;
-  margin: 0 -16px -96px;
+  /* Horizontal only: the vertical pull-back is `-barHeight`, set inline from the
+   * measurement, so the bar never over- or under-shoots the reserved space. */
+  margin: 0 -16px;
   padding: 10px 16px;
   background: var(--fp-surface);
   border-top: 1px solid var(--fp-line);

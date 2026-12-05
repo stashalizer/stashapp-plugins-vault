@@ -1,6 +1,6 @@
 name: Folder Profiles
 description: "Labels everything that lands in a folder from the folder names themselves. A scene, image or gallery saved under a performer or a studio's own name gets it applied as the scanner creates it, so x:/<performer>/<work>/file.mp4 arrives already labelled with no configuration at all. Only performers and studios are compared: folders are named after people and studios, and a folder that happens to be called New should not tag everything under it. Matching is exact and case-insensitive, entities marked ignore auto tag are skipped the way Stash's own auto-tag skips them, and a write only ever carries the fields it changes, which keeps it from clearing the tags another plugin's scan hook just added. Explicit rules cover folders that are not named after anything and are the only way tags are applied, a path tester previews both halves, and two tasks apply the result to what is already in the library. Requires CommunityScriptsUILibrary for the settings page; the scan hook reads the rules from the plugin configuration and needs no library."
-version: 0.3.1
+version: 0.3.2
 url: https://github.com/stashalizer/stashapp-plugins-vault
 # Without this Stash treats the exec script as a native binary and answers
 # "fork/exec ... is not a valid Win32 application" on every hook.

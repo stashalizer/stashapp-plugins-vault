@@ -144,6 +144,10 @@
         type: "checkbox",
         checked: !!props.checked,
         disabled: !!props.disabled,
+        // An empty label (the per-rule switch) would otherwise be named only by
+        // the `<label title>` fallback, which is a Chrome behaviour rather than
+        // a promise the other engines make.
+        "aria-label": props.ariaLabel || undefined,
         onChange: function (event) {
           props.onChange(!!(event.target && event.target.checked));
         },
@@ -201,6 +205,7 @@
         { className: "fp-rule__head" },
         h(Checkbox, {
           label: "",
+          ariaLabel: "Enable this rule",
           checked: rule.enabled,
           title: "Switch this rule off without deleting it",
           onChange: function (value) {
@@ -281,25 +286,27 @@
   // --- the path tester ----------------------------------------------------
 
   /**
-   * The library's names, read once per visit.
+   * Resolve **one path** against the library.
    *
-   * Detection cannot be previewed without it: the hook resolves a folder name
-   * with a `modifier: EQUALS` lookup, so the only way to answer "what would this
-   * path get" in the browser is to hold the same name → id map. It is one query
-   * with three root fields, fetched the first time the tester is used and kept
-   * for the visit — a page that silently walked the library on open would be a
-   * worse trade, and the same reasoning applies to the External Link Groups scan.
+   * This is the hook's own lookup — the same `modifier: EQUALS` batch with one
+   * aliased field per (kind, name) — not a whole-library read. Two reasons:
+   * the cost follows the path (2 × folders) instead of the library, and there is
+   * no cache to go stale, so a performer added a minute ago is visible on the
+   * next click. A tester that quietly read the entire library on open was also
+   * the wrong shape for a page whose other panels are cheap.
+   *
+   * `ignore_auto_tag` is filtered here for the same reason the hook filters it:
+   * a preview that disagrees with the scan is worse than no preview.
    */
-  var libraryIndex = null;
+  function lookupPath(probe, detect) {
+    var names = S.pathNames(probe, !!detect.filename);
+    var index = { performers: {}, studios: {}, label: { performers: {}, studios: {} }, names: names };
+    if (!names.length) return Promise.resolve(index);
 
-  /**
-   * `force` is what the button promises: "Re-read the library" has to re-read.
-   * The cache is worth keeping for the free re-renders while the user types a
-   * path, but it must not survive a deliberate refresh — a performer added since
-   * the first click would otherwise be invisible for the rest of the visit.
-   */
-  function loadLibraryIndex(force) {
-    if (libraryIndex && !force) return libraryIndex;
+    var kinds = [];
+    if (detect.performers !== false) kinds.push(["performers", "findPerformers", "performer_filter"]);
+    if (detect.studios !== false) kinds.push(["studios", "findStudios", "studio_filter"]);
+    if (!kinds.length) return Promise.resolve(index);
 
     if (!window.csLib || typeof window.csLib.callGQL !== "function") {
       return Promise.reject(
@@ -307,36 +314,40 @@
       );
     }
 
-    libraryIndex = window.csLib
-      .callGQL({
-        query:
-          "query { allPerformers { id name ignore_auto_tag } allStudios { id name ignore_auto_tag } }",
-      })
-      .then(function (data) {
-        var index = { performers: {}, studios: {}, label: { performers: {}, studios: {} } };
-        var kinds = [
-          ["performers", data && data.allPerformers],
-          ["studios", data && data.allStudios],
-        ];
+    var definitions = [];
+    var variables = {};
+    var fields = [];
+    var plan = [];
 
-        kinds.forEach(function (pair) {
-          (pair[1] || []).forEach(function (entry) {
-            if (!entry || entry.ignore_auto_tag) return;
-            var key = String(entry.name || "").toLowerCase();
-            if (!key) return;
-            index[pair[0]][key] = entry.id;
-            index.label[pair[0]][String(entry.id)] = entry.name;
-          });
-        });
-
-        return index;
-      })
-      .catch(function (err) {
-        libraryIndex = null; // let the next click retry
-        throw err;
+    kinds.forEach(function (kind) {
+      names.forEach(function (name) {
+        var position = plan.length;
+        var variable = "v" + position;
+        variables[variable] = name;
+        definitions.push("$" + variable + ": String!");
+        fields.push(
+          "f" + position + ": " + kind[1] + "(" + kind[2] + ": { name: { value: $" + variable +
+            ", modifier: EQUALS } }) { " + kind[0] + " { id name ignore_auto_tag } }"
+        );
+        plan.push({ kind: kind[0], name: name });
       });
+    });
 
-    return libraryIndex;
+    var query = "query(" + definitions.join(", ") + ") { " + fields.join(" ") + " }";
+
+    return window.csLib.callGQL({ query: query, variables: variables }).then(function (data) {
+      plan.forEach(function (entry, position) {
+        var found = data && data["f" + position];
+        var list = (found && found[entry.kind]) || [];
+        for (var i = 0; i < list.length; i++) {
+          var row = list[i];
+          if (!row || row.ignore_auto_tag) continue;
+          index[entry.kind][entry.name.toLowerCase()] = row.id;
+          index.label[entry.kind][String(row.id)] = row.name;
+        }
+      });
+      return index;
+    });
   }
 
   function nameOf(index, kind, id) {
@@ -396,7 +407,7 @@
     var check = function () {
       setError(null);
       setIndex("loading");
-      loadLibraryIndex(true)
+      lookupPath(probe, detect)
         .then(setIndex)
         .catch(function (err) {
           setIndex(null);
@@ -432,10 +443,15 @@
       ];
     }
 
+    // No cache, so there is nothing to invalidate: the button is the same action
+    // every time, and the result can never describe a library from ten minutes
+    // ago.
     var detectionNote = !detectionOn
       ? "Folder-name detection is switched off."
       : loaded
-        ? null
+        ? loaded.names.length
+          ? null
+          : "This path has no folder to match \u2014 there is nothing above the file."
         : "Press \u201cCheck against the library\u201d to match the folder names.";
 
     return h(
@@ -469,11 +485,7 @@
             onClick: check,
             disabled: index === "loading" || !probe.trim(),
           },
-          index === "loading"
-            ? "Reading the library\u2026"
-            : loaded
-              ? "Re-read the library"
-              : "Check against the library"
+          index === "loading" ? "Checking\u2026" : "Check against the library"
         ),
         h("p", { className: "fp-hint" }, "Folder names are compared with your performers and studios by exact name.")
       ),
@@ -508,6 +520,7 @@
     var setDraft = draftPair[1];
 
     var savedRef = useRef(null);
+    var barRef = useRef(null);
     var probePair = useState("");
     var probe = probePair[0];
     var setProbe = probePair[1];
@@ -519,6 +532,14 @@
     var savingPair = useState(false);
     var saving = savingPair[0];
     var setSaving = savingPair[1];
+
+    // The save bar floats over the page, so the page has to reserve exactly its
+    // height or the last row ends up underneath it. A constant cannot do that:
+    // the bar grows when the status message wraps, and 96px was a guess that
+    // held at 51px and would not have held at four lines.
+    var barHeightPair = useState(0);
+    var barHeight = barHeightPair[0];
+    var setBarHeight = barHeightPair[1];
 
     useEffect(function () {
       var alive = true;
@@ -608,23 +629,53 @@
       setDraft(next);
     };
 
-    // Ctrl/Cmd+S saves from anywhere on the page, the same shortcut Stash uses.
-    useEffect(
-      function () {
-        if (!draft) return undefined;
-        var onKey = function (event) {
-          if ((event.ctrlKey || event.metaKey) && (event.key === "s" || event.key === "S")) {
-            event.preventDefault();
-            save();
-          }
-        };
-        window.addEventListener("keydown", onKey);
+    // The shortcut has to see the current draft, but re-binding a listener on
+    // every keystroke is both wasteful and the kind of thing that ends up
+    // holding a stale closure. The handler is registered once and reads the
+    // latest `save` through a ref.
+    var saveRef = useRef(null);
+    useEffect(function () {
+      saveRef.current = save;
+    });
+
+    useEffect(function () {
+      var onKey = function (event) {
+        if ((event.ctrlKey || event.metaKey) && (event.key === "s" || event.key === "S")) {
+          event.preventDefault();
+          if (saveRef.current) saveRef.current();
+        }
+      };
+      window.addEventListener("keydown", onKey);
+      return function () {
+        window.removeEventListener("keydown", onKey);
+      };
+    }, []);
+
+    // Reserve exactly the bar's height. It is a measurement rather than a
+    // constant because the bar grows when the status message wraps, and the
+    // page below it must clear whatever it ended up being.
+    useEffect(function () {
+      var node = barRef.current;
+      if (!node) {
+        setBarHeight(0);
+        return undefined;
+      }
+
+      var measure = function () {
+        setBarHeight(node.offsetHeight);
+      };
+      measure();
+
+      if (typeof ResizeObserver === "function") {
+        var observer = new ResizeObserver(measure);
+        observer.observe(node);
         return function () {
-          window.removeEventListener("keydown", onKey);
+          observer.disconnect();
         };
-      },
-      [draft, errorCount]
-    );
+      }
+
+      return undefined;
+    });
 
     if (!draft) {
       return h(
@@ -651,7 +702,12 @@
 
     return h(
       "div",
-      { className: "fp-page" },
+      {
+        className: "fp-page",
+        // Only override the CSS padding when there is a bar to clear; the
+        // stylesheet's 16px is right for a clean page.
+        style: barHeight ? { paddingBottom: barHeight + "px" } : undefined,
+      },
       h(
         "header",
         { className: "fp-head" },
@@ -791,13 +847,23 @@
       dirty || message
         ? h(
             "div",
-            { className: "fp-savebar", role: "status" },
+            {
+              className: "fp-savebar",
+              ref: barRef,
+              // The page reserves `barHeight`, so the bar pulls exactly its own
+              // height back out of the flow instead of a constant that only
+              // happens to match.
+              style: barHeight ? { marginBottom: -barHeight + "px" } : undefined,
+            },
             h(
               "div",
               { className: "fp-savebar__inner" },
               h(
                 "div",
-                { className: "fp-savebar__text" },
+                // The live region belongs to the message, not to the bar: a
+                // status region that contains the Save and Discard buttons makes
+                // screen readers announce a control group as status text.
+                { className: "fp-savebar__text", role: "status" },
                 message
                   ? h("p", { className: "fp-msg fp-msg--" + message.kind }, message.text)
                   : h("p", { className: "fp-msg" }, errorCount ? "Fix " + errorCount + " rule" + (errorCount === 1 ? "" : "s") + " before saving." : "Unsaved changes")

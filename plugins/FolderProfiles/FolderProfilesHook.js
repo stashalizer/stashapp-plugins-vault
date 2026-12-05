@@ -561,9 +561,23 @@ function cacheKey(kind, name) {
     return kind + "\u0000" + String(name).toLowerCase();
 }
 
+/**
+ * `undefined` means "never looked up", `null` means "looked up, does not exist",
+ * an id means found. Conflating the first two is how a caller that forgot to put
+ * a name in the batch would report a real tag as missing — and then skip it.
+ */
 function cachedId(kind, name) {
-    var value = nameCache[cacheKey(kind, name)];
-    return value === undefined ? null : value;
+    return nameCache[cacheKey(kind, name)];
+}
+
+/** Read a cached id, looking it up if the batch did not cover it. */
+function idOf(kind, name) {
+    var id = cachedId(kind, name);
+    if (id === undefined) {
+        lookupMany([[kind, name]]);
+        id = cachedId(kind, name);
+    }
+    return id === undefined ? null : id;
 }
 
 /**
@@ -578,8 +592,10 @@ function indexFor(names) {
     for (var i = 0; i < names.length; i += 1) {
         var key = names[i].toLowerCase();
         for (var k = 0; k < kinds.length; k += 1) {
+            // Only what the batch already resolved: a kind that detection has
+            // switched off was never asked about, and must not trigger a lookup.
             var id = cachedId(kinds[k], names[i]);
-            if (id !== null) {
+            if (id !== undefined && id !== null) {
                 index[kinds[k]][key] = id;
             }
         }
@@ -594,7 +610,7 @@ function ruleIds(plan) {
     var i;
 
     for (i = 0; i < plan.tags.length; i += 1) {
-        var tagId = cachedId("tags", plan.tags[i]);
+        var tagId = idOf("tags", plan.tags[i]);
         if (tagId === null) {
             log.Warn("FolderProfiles: no tag named '" + plan.tags[i] + "'");
         } else {
@@ -603,7 +619,7 @@ function ruleIds(plan) {
     }
 
     for (i = 0; i < plan.performers.length; i += 1) {
-        var performerId = cachedId("performers", plan.performers[i]);
+        var performerId = idOf("performers", plan.performers[i]);
         if (performerId === null) {
             log.Warn("FolderProfiles: no performer named '" + plan.performers[i] + "'");
         } else {
@@ -612,7 +628,7 @@ function ruleIds(plan) {
     }
 
     if (plan.studio) {
-        out.studioId = cachedId("studios", plan.studio);
+        out.studioId = idOf("studios", plan.studio);
         if (out.studioId === null) {
             log.Warn("FolderProfiles: no studio named '" + plan.studio + "'");
         }
