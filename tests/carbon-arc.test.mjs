@@ -573,10 +573,18 @@ test("a select keeps its caret whatever classes it carries", () => {
   assert.match(theme, /select:not\(\[multiple\]\)/, "the selector outranks both shorthands");
 
   // A state rule that only restates the image keeps the glyph but loses its
-  // place: the competing `.form-control:disabled` / `.is-valid` rules are
-  // `background:` shorthands, so they reset position and size to the initial
-  // values and the caret lands in the top-left corner (measured).
-  for (const selector of ["select:not([multiple]):disabled", "select:not([multiple]).is-valid"]) {
+  // place: the competing `.form-control:focus` / `:disabled` / `.is-valid` rules
+  // and — for Stash's page-size select, `<select class="btn-secondary
+  // form-control">` — `.btn-secondary:hover` are all `background:` shorthands,
+  // so they reset position, size and repeat. A longhand left the caret at the
+  // top-left corner (2026-11-29) and, once hover brightened it, tiled one 12 px
+  // glyph into three 33 px ones across the control (2026-12-03).
+  for (const selector of [
+    "select:not([multiple]):hover",
+    "select:not([multiple]):focus",
+    "select:not([multiple]):disabled",
+    "select:not([multiple]).is-valid",
+  ]) {
     const at = theme.indexOf(selector);
     assert.ok(at !== -1, selector + " still exists");
     const block = theme.slice(at, theme.indexOf("}", at));
