@@ -8,6 +8,16 @@
  * Suite Data is optional and must stay undeclared as a dependency: presence is
  * confirmed with a `plugins` query before the first runPluginOperation call,
  * because Stash panics when the mutation is sent an id that is not loaded.
+ *
+ * Failure semantics:
+ *   - a successful plugins query saying SuiteData is absent/disabled, or an
+ *     explicit boolean ping answer, is cached in suiteAvailable;
+ *   - a network/GraphQL error while checking or pinging is returned as false
+ *     to callers but is NOT cached, so the next operation retries;
+ *   - once Suite Data is confirmed available, read/write failures throw
+ *     instead of flipping to the csLib mirror. Falling back to the old mirror
+ *     would keep serving a stale copy and later writes would only update the
+ *     mirror, leaving the newer Suite Data value stranded.
  */
 (function () {
   "use strict";
@@ -17,7 +27,15 @@
   var CONFIG_KEY = "MosaicFilter";
   var suiteAvailable = null;
   var configRevision = null;
-  var csLib = window.csLib;
+
+  // Resolve csLib at call time rather than at IIFE evaluation: this script can
+  // load before the library is attached, and reading window.csLib later also
+  // keeps the fallback working if it appears after the first pass.
+  function csLibApi() {
+    var lib = window.csLib;
+    if (!lib) throw new Error("CommunityScriptsUILibrary is not installed");
+    return lib;
+  }
 
   function graphql(query, variables) {
     return fetch("/graphql", {
@@ -51,32 +69,44 @@
   // Stash's runPluginOperation panics on an unknown plugin id, so confirm the
   // plugin is installed and enabled before sending the first operation. The ID
   // comparison is exact on purpose: Stash matches plugin IDs case-sensitively.
+  // Only a successful plugins query answers here; query errors propagate so
+  // ping() does not cache a transient failure as "not installed".
   async function suiteInstalled() {
-    try {
-      var data = await graphql("query { plugins { id enabled } }");
-      var list = (data && data.plugins) || [];
-      for (var i = 0; i < list.length; i++) {
-        if (list[i] && list[i].id === SUITE_ID) return list[i].enabled !== false;
-      }
-    } catch (err) {
-      return false;
+    var data = await graphql("query { plugins { id enabled } }");
+    var list = (data && data.plugins) || [];
+    for (var i = 0; i < list.length; i++) {
+      if (list[i] && list[i].id === SUITE_ID) return list[i].enabled !== false;
     }
     return false;
   }
 
   async function ping() {
     if (suiteAvailable !== null) return suiteAvailable;
-    if (!(await suiteInstalled())) {
+    var installed;
+    try {
+      installed = await suiteInstalled();
+    } catch (err) {
+      // Transient: answer false to this caller but keep suiteAvailable null so
+      // the next operation can try again.
+      console.error("MosaicFilterStorage: Suite Data presence check failed", err);
+      return false;
+    }
+    if (!installed) {
       suiteAvailable = false;
-      return suiteAvailable;
+      return false;
     }
     try {
       var result = await suiteOp({ mode: "ping" });
-      suiteAvailable = !!(result && result.ok);
+      if (result && typeof result.ok === "boolean") {
+        suiteAvailable = result.ok;
+        return suiteAvailable;
+      }
+      console.error("MosaicFilterStorage: Suite Data ping returned no boolean ok");
+      return false;
     } catch (err) {
-      suiteAvailable = false;
+      console.error("MosaicFilterStorage: Suite Data ping failed", err);
+      return false;
     }
-    return suiteAvailable;
   }
 
   async function readConfigKey() {
@@ -102,24 +132,27 @@
 
   async function loadConfig() {
     if (await ping()) {
-      try {
-        var record = await readConfigKey();
-        if (record) {
-          configRevision = record.rev;
-          return record.value || {};
-        }
-        var legacy = (await csLib.getConfiguration(CONFIG_KEY)) || {};
-        if (Object.keys(legacy).length > 0) {
+      // Read failures propagate: falling back to the csLib mirror here would
+      // keep running on a stale copy while Suite Data holds the newer value.
+      var record = await readConfigKey();
+      if (record) {
+        configRevision = record.rev;
+        return record.value || {};
+      }
+      var legacy = (await csLibApi().getConfiguration(CONFIG_KEY)) || {};
+      if (Object.keys(legacy).length > 0) {
+        // Migration is best-effort: a failure/conflict leaves the legacy copy
+        // in use and must not fail the read.
+        try {
           var migrated = await putConfig(legacy, 0, "Mosaic Filter migration");
           if (migrated.ok) configRevision = migrated.rev;
+        } catch (err) {
+          console.warn("MosaicFilterStorage: config migration write failed", err);
         }
-        return legacy;
-      } catch (err) {
-        console.error("MosaicFilterStorage: Suite Data read failed, using csLib", err);
-        suiteAvailable = false;
       }
+      return legacy;
     }
-    return (await csLib.getConfiguration(CONFIG_KEY)) || {};
+    return (await csLibApi().getConfiguration(CONFIG_KEY)) || {};
   }
 
   async function saveConfig(value, mergeLatest, by) {
@@ -131,8 +164,9 @@
         if (result.ok) {
           configRevision = result.rev;
           try {
-            await csLib.setConfiguration(CONFIG_KEY, next);
+            await csLibApi().setConfiguration(CONFIG_KEY, next);
           } catch (mirrorErr) {
+            // Mirror only: the authoritative Suite Data write already committed.
             console.warn("MosaicFilterStorage: csLib mirror failed", mirrorErr);
           }
           return true;
@@ -140,9 +174,11 @@
         base = result.rev;
         next = typeof mergeLatest === "function" ? mergeLatest(result.value) : next;
       }
+      // No outer catch: conflict exhaustion throws to the caller and never
+      // falls back to writing the csLib mirror.
       throw new Error("Suite Data revision conflict after retries");
     }
-    await csLib.setConfiguration(CONFIG_KEY, value);
+    await csLibApi().setConfiguration(CONFIG_KEY, value);
     return true;
   }
 

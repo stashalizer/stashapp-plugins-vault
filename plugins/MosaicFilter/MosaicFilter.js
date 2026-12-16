@@ -136,8 +136,17 @@
   // handler.
   let pendingFollow = null;
 
-  let saving = false;
-  let pendingSave = false;
+  // Serialized save queue. Each persistConfig() call resolves to the boolean
+  // result of its own write; a failed write resolves false and never breaks
+  // the chain. (The old saving/pendingSave pair merged concurrent callers and
+  // gave them no result, so a destructive action could not roll back.)
+  let saveChain = Promise.resolve(true);
+  // Two-step confirmation for destructive chrome actions. Pressing Clear
+  // preset / Reset once arms that button for DESTRUCTIVE_CONFIRM_MS; pressing
+  // the same action again confirms it. Any other action, panel close, render
+  // or timeout disarms it.
+  const DESTRUCTIVE_CONFIRM_MS = 5000;
+  let pendingDestructive = null; // { action, timer } or null
 
   // Live DOM references; null when the overlay is not mounted.
   let player = null;
@@ -260,37 +269,45 @@
     }
   }
 
-  async function persistConfig() {
-    if (saving) {
-      pendingSave = true;
-      return;
-    }
-    saving = true;
-    try {
-      await storage.saveConfig(config, function (latest) {
-        const normalized = normalizeConfig(latest);
-        // Keep the newest revision's maps, then overlay this tab's current
-        // effective layer. Presets for other scenes/studios survive.
-        return {
-          default: config.default,
-          scenePresets: Object.assign({}, normalized.scenePresets, config.scenePresets),
-          studioPresets: Object.assign({}, normalized.studioPresets, config.studioPresets),
-        };
-      }, "Mosaic Filter overlay");
-    } catch (err) {
-      console.error("MosaicFilter: failed to save configuration", err);
-    } finally {
-      saving = false;
-      if (pendingSave) {
-        pendingSave = false;
-        saveNow();
-      }
-    }
+  /**
+   * Queue one write and resolve to whether it succeeded.
+   *
+   * Writes run one after another (the old saving/pendingSave coalescing lost
+   * the result). `config` is read inside the queued step, so a queued write
+   * sends the state current when it actually runs, and the merge callback
+   * reads that same live config. Failure logs and resolves false; callers
+   * that care (destructive actions) can roll back.
+   */
+  function persistConfig() {
+    const result = saveChain.then(function () {
+      return Promise.resolve()
+        .then(function () {
+          return storage.saveConfig(config, function (latest) {
+            const normalized = normalizeConfig(latest);
+            // Keep the newest revision's maps, then overlay this tab's current
+            // effective layer. Presets for other scenes/studios survive.
+            return {
+              default: config.default,
+              scenePresets: Object.assign({}, normalized.scenePresets, config.scenePresets),
+              studioPresets: Object.assign({}, normalized.studioPresets, config.studioPresets),
+            };
+          }, "Mosaic Filter overlay");
+        })
+        .then(function () {
+          return true;
+        })
+        .catch(function (err) {
+          console.error("MosaicFilter: failed to save configuration", err);
+          return false;
+        });
+    });
+    saveChain = result.then(function () { return true; }, function () { return true; });
+    return result;
   }
 
   async function saveNow() {
     applyEffectiveChange();
-    await persistConfig();
+    return persistConfig();
   }
 
   async function resolveStudioId(sceneId) {
@@ -652,11 +669,21 @@
         actionButton("save-studio-preset", "Save studio", !context.studioId,
           "Store these settings as the preset for this studio") +
         (hasPreset
-          ? actionButton("clear-preset", "Clear preset", false,
-              "Remove the stored preset and fall back to the layer below", "danger")
+          ? actionButton("clear-preset",
+              pendingDestructive && pendingDestructive.action === "clear-preset" ? "Confirm clear" : "Clear preset",
+              false,
+              pendingDestructive && pendingDestructive.action === "clear-preset"
+                ? "Click again to confirm clearing this preset"
+                : "Remove the stored preset and fall back to the layer below",
+              "danger")
           : "") +
-        actionButton("reset-defaults", "Reset", false,
-          multi ? "Reset " + nameAttr + " to the built-in defaults" : "Restore the built-in defaults") +
+        actionButton("reset-defaults",
+          pendingDestructive && pendingDestructive.action === "reset-defaults" ? "Confirm reset" : "Reset",
+          false,
+          pendingDestructive && pendingDestructive.action === "reset-defaults"
+            ? "Click again to confirm resetting " + nameAttr + " to the built-in defaults"
+            : multi ? "Reset " + nameAttr + " to the built-in defaults" : "Restore the built-in defaults",
+          pendingDestructive && pendingDestructive.action === "reset-defaults" ? "danger" : "") +
         actionButton("screenshot", "Shot", false, "Copy or download a redacted screenshot of this frame") +
         actionButton("panic", "Panic", false, "Show a neutral local page (Ctrl+Shift+X)", "quiet") +
       "</div>" +
@@ -665,10 +692,45 @@
     );
   }
 
+  // --- two-step destructive confirmation ---------------------------------
+
+  function clearPendingDestructive(message) {
+    if (!pendingDestructive) return false;
+    if (pendingDestructive.timer) clearTimeout(pendingDestructive.timer);
+    pendingDestructive = null;
+    if (message) announce(message);
+    return true;
+  }
+
+  /**
+   * Arm a destructive action on the first press; the matching second press
+   * confirms it. Returns true when the action may run now. Anything else
+   * clears the timer so an armed button cannot fire minutes later.
+   */
+  function confirmDestructiveAction(action, prompt) {
+    if (pendingDestructive && pendingDestructive.action === action) {
+      if (pendingDestructive.timer) clearTimeout(pendingDestructive.timer);
+      pendingDestructive = null;
+      return true;
+    }
+    clearPendingDestructive();
+    pendingDestructive = {
+      action: action,
+      timer: setTimeout(function () {
+        if (!pendingDestructive || pendingDestructive.action !== action) return;
+        pendingDestructive = null;
+        renderChrome();
+        announce("Confirmation expired");
+      }, DESTRUCTIVE_CONFIRM_MS),
+    };
+    renderChrome();
+    announce(prompt);
+    return false;
+  }
+
   // Remember which control had focus inside the panel so rebuilding its
   // innerHTML does not drop keyboard users back to the top of the document.
-  function capturePanelFocus() {
-    const el = document.activeElement;
+  function capturePanelFocus() {    const el = document.activeElement;
     if (!el || !panel || !panel.contains(el) || !el.dataset || !el.dataset.action) return null;
     return { action: el.dataset.action, value: el.dataset.value || "" };
   }
@@ -720,6 +782,7 @@
 
   function setPanelOpen(open) {
     if (panelOpen === open) return;
+    if (!open) clearPendingDestructive();
     // Keyboard users who close the panel from inside it must not be dropped
     // back to the top of the document; the pill is the disclosure control, so
     // that is where focus belongs.
@@ -769,7 +832,7 @@
       toastTimer = null;
       if (toastEl) toastEl.classList.remove("mosaic-filter-toast--visible");
       if (chrome) chrome.classList.remove("mosaic-filter-chrome--toasting");
-    }, 1600);
+    }, 5000);
   }
 
   // The pill speaks for the layer, so the message names the region only when
@@ -1256,13 +1319,79 @@
   var panicActive = false;
   var panicPrevTitle = null;
   var panicPrevIcon = null;
+  var panicPrevFocus = null;
+  // Elements made inert/aria-hidden while the panic screen is open, with
+  // their previous values, so closing restores the page exactly.
+  var panicInerted = [];
+
+  // The panic screen is position:fixed and covers the viewport, but when
+  // Stash is in fullscreen a body child is outside the fullscreen element's
+  // top layer and never paints. Mount it inside the fullscreen element when
+  // there is one; body is the normal host otherwise.
+  function panicHost() {
+    return document.fullscreenElement || document.body;
+  }
+
+  function restorePanicBackground() {
+    for (var i = 0; i < panicInerted.length; i += 1) {
+      var item = panicInerted[i];
+      var el = item && item.el;
+      if (!el) continue;
+      el.inert = item.inert;
+      try {
+        if (item.inert) el.setAttribute("inert", "");
+        else el.removeAttribute("inert");
+      } catch (err) { /* ignore */ }
+      try {
+        if (item.ariaHidden === null || item.ariaHidden === undefined) {
+          el.removeAttribute("aria-hidden");
+        } else {
+          el.setAttribute("aria-hidden", item.ariaHidden);
+        }
+      } catch (err) { /* ignore */ }
+    }
+    panicInerted = [];
+  }
+
+  // Inert every sibling of the panic element inside its host (body or the
+  // fullscreen element). The panic element itself, and any ancestor of it, is
+  // never touched, so the dialog stays reachable to Tab and screen readers.
+  function setPanicBackgroundInert(host) {
+    restorePanicBackground();
+    if (!host || !host.children) return;
+    var siblings = host.children;
+    for (var i = 0; i < siblings.length; i += 1) {
+      var el = siblings[i];
+      if (!el || el === panicEl) continue;
+      if (typeof el.setAttribute !== "function") continue;
+      panicInerted.push({
+        el: el,
+        inert: el.inert === true || (typeof el.hasAttribute === "function" && el.hasAttribute("inert")),
+        ariaHidden: typeof el.getAttribute === "function" ? el.getAttribute("aria-hidden") : null,
+      });
+      el.inert = true;
+      try { el.setAttribute("inert", ""); } catch (err) { /* ignore */ }
+      try { el.setAttribute("aria-hidden", "true"); } catch (err) { /* ignore */ }
+    }
+  }
+
+  function focusPanicEl() {
+    if (!panicEl || typeof panicEl.focus !== "function") return;
+    try {
+      panicEl.focus({ preventScroll: true });
+    } catch (err) {
+      try { panicEl.focus(); } catch (err2) { /* ignore */ }
+    }
+  }
 
   function buildPanicScreen() {
     const root = document.createElement("div");
     root.className = "mosaic-filter-panic";
     root.setAttribute("data-mosaic-filter-ui", "true");
     root.setAttribute("role", "dialog");
+    root.setAttribute("aria-modal", "true");
     root.setAttribute("aria-label", "Reference article");
+    root.setAttribute("tabindex", "-1");
 
     const page = document.createElement("article");
     page.className = "mosaic-filter-panic__article";
@@ -1282,20 +1411,46 @@
     body2.textContent =
       "Use the same shortcut to return to the previous view. Playback remains paused when the placeholder is dismissed.";
     page.appendChild(body2);
+
+    // Touch and keyboard users need a visible exit that does not depend on
+    // remembering Ctrl+Shift+X. Styled as a plain article link/button.
+    const back = document.createElement("button");
+    back.type = "button";
+    back.className = "mosaic-filter-panic__back";
+    back.textContent = "Back to top";
+    back.title = "Return to the previous view";
+    back.setAttribute("aria-label", "Return to the previous view");
+    back.addEventListener("click", function () {
+      togglePanicScreen();
+    });
+    page.appendChild(back);
+
     root.appendChild(page);
     return root;
   }
 
   function togglePanicScreen() {
     if (panicActive) {
+      const prevFocus = panicPrevFocus;
       if (panicEl && panicEl.parentElement) panicEl.parentElement.removeChild(panicEl);
       panicEl = null;
       panicActive = false;
+      panicPrevFocus = null;
+      restorePanicBackground();
       document.title = panicPrevTitle || document.title;
       if (panicPrevIcon) {
         panicPrevIcon.href = panicPrevIcon.__mosaicOriginal || panicPrevIcon.href;
       }
       document.body.classList.remove("mosaic-filter-panic-open");
+      // Return focus to whatever opened the panic screen when it is still in
+      // the document; a vanished control must not throw or strand focus.
+      if (prevFocus && prevFocus.isConnected !== false && typeof prevFocus.focus === "function") {
+        try {
+          prevFocus.focus({ preventScroll: true });
+        } catch (err) {
+          try { prevFocus.focus(); } catch (err2) { /* ignore */ }
+        }
+      }
       return;
     }
     const video = getVideoElement();
@@ -1303,6 +1458,9 @@
       video.pause();
       video.muted = true;
     }
+    const active = document.activeElement;
+    panicPrevFocus =
+      active && active !== document.body && typeof active.focus === "function" ? active : null;
     panicPrevTitle = document.title;
     const icon = document.querySelector("link[rel='icon']");
     if (icon) {
@@ -1314,12 +1472,16 @@
     }
     document.title = "Reference article";
     panicEl = buildPanicScreen();
-    document.body.appendChild(panicEl);
-    document.body.classList.add("mosaic-filter-panic-open");
+    const host = panicHost();
+    host.appendChild(panicEl);
     panicActive = true;
+    setPanicBackgroundInert(host);
+    document.body.classList.add("mosaic-filter-panic-open");
+    focusPanicEl();
   }
 
   function render() {
+    if (pendingDestructive) clearPendingDestructive();
     renderFilters();
     renderChrome();
   }
@@ -1330,6 +1492,7 @@
 
   function teardown() {
     stopPixelLoop();
+    clearPendingDestructive();
     if (panicActive) togglePanicScreen();
     detachFollowListener();
     // A pill drag in flight would keep its document listeners and its pending
@@ -1569,7 +1732,54 @@
   function announceFilterState(f) {
     const index = layer.filters.indexOf(f);
     const label = filterName(f, index < 0 ? 0 : index);
-    announce(label + (f.active ? " on" + (f.mode === "reverse" ? " · reverse" : "") : " off"));
+    announce(label + (f.active ? " on" + (f.mode === "reverse" ? " \u00b7 reverse" : "") : " off"));
+  }
+
+  /** Clear the stored preset for the current source, rolling back on a failed write. */
+  async function clearPresetConfirmed() {
+    const configSnapshot = JSON.parse(JSON.stringify(config));
+    const sourceSnapshot = context.source;
+    if (context.source === "scene" && context.sceneId) {
+      delete config.scenePresets[String(context.sceneId)];
+    } else if (context.source === "studio" && context.studioId) {
+      delete config.studioPresets[String(context.studioId)];
+    }
+    context.source = presetSource(config, context.sceneId, context.studioId);
+    // Replacing the whole layer, not merging: the preset that was cleared
+    // is gone, so there is nothing left to merge into.
+    layer = resolveState(config, context.sceneId, context.studioId);
+    render();
+    const ok = await persistConfig();
+    if (!ok) {
+      config = configSnapshot;
+      context.source = sourceSnapshot;
+      layer = resolveState(config, context.sceneId, context.studioId);
+      render();
+      announce("Couldn't clear preset \u2014 change rolled back");
+      return;
+    }
+    announce("Preset cleared \u00b7 " + sourceLabel());
+  }
+
+  /** Reset the selected filter to defaults, rolling back on a failed write. */
+  async function resetDefaultsConfirmed(selected) {
+    if (!selected) return;
+    const configSnapshot = JSON.parse(JSON.stringify(config));
+    const sourceSnapshot = context.source;
+    const index = layer.filters.indexOf(selected);
+    const name = filterName(selected, index < 0 ? 0 : index);
+    resetFilter(layer, selected.id);
+    render();
+    const ok = await saveNow();
+    if (!ok) {
+      config = configSnapshot;
+      context.source = sourceSnapshot;
+      layer = resolveState(config, context.sceneId, context.studioId);
+      render();
+      announce("Couldn't reset \u2014 change rolled back");
+      return;
+    }
+    announce(layer.filters.length > 1 ? name + " reset" : "Reset to defaults");
   }
 
   function onChromeClick(e) {
@@ -1578,6 +1788,16 @@
     const action = target.dataset.action;
     const value = target.dataset.value;
     const selected = currentFilter();
+    // Any other action cancels an armed destructive confirmation; the panel
+    // labels rebuild below so "Confirm ..." does not linger on a stale button.
+    if (
+      pendingDestructive &&
+      action !== "clear-preset" &&
+      action !== "reset-defaults"
+    ) {
+      clearPendingDestructive();
+      renderChrome();
+    }
     switch (action) {
       case "toggle-panel":
         e.preventDefault();
@@ -1704,27 +1924,13 @@
         announce("Saved as this studio's preset");
         break;
       case "clear-preset":
-        if (context.source === "scene" && context.sceneId) {
-          delete config.scenePresets[String(context.sceneId)];
-        } else if (context.source === "studio" && context.studioId) {
-          delete config.studioPresets[String(context.studioId)];
-        }
-        context.source = presetSource(config, context.sceneId, context.studioId);
-        // Replacing the whole layer, not merging: the preset that was cleared
-        // is gone, so there is nothing left to merge into.
-        layer = resolveState(config, context.sceneId, context.studioId);
-        persistConfig();
-        render();
-        announce("Preset cleared · " + sourceLabel());
+        if (!confirmDestructiveAction("clear-preset", "Click again to confirm clearing this preset")) break;
+        clearPresetConfirmed();
         break;
       case "reset-defaults": {
         if (!selected) break;
-        const index = layer.filters.indexOf(selected);
-        const name = filterName(selected, index < 0 ? 0 : index);
-        resetFilter(layer, selected.id);
-        saveNow();
-        render();
-        announce(layer.filters.length > 1 ? name + " reset" : "Reset to defaults");
+        if (!confirmDestructiveAction("reset-defaults", "Click again to confirm resetting this filter")) break;
+        resetDefaultsConfirmed(selected);
         break;
       }
       case "screenshot":
@@ -2222,6 +2428,13 @@
   }
 
   document.addEventListener("keydown", function (e) {
+    // Escape exits the panic decoy first. Only while panic is active, so the
+    // panel's own Escape below behaves exactly as before.
+    if (panicActive && e.key === "Escape") {
+      e.preventDefault();
+      togglePanicScreen();
+      return;
+    }
     // Panic shortcut: avoid single-key bindings that would collide with video
     // controls or other plugins. The local decoy page has no network requests.
     if (e.ctrlKey && e.shiftKey && (e.key === "X" || e.key === "x")) {
@@ -2260,8 +2473,19 @@
   });
 
   // Fullscreen swaps the player box for the viewport, so both the control-bar
-  // offset and every region have to be recomputed.
+  // offset and every region have to be recomputed. A fullscreen change also
+  // moves the top layer: re-home an active panic screen inside the new
+  // fullscreen element (or back to body) so it stays visible.
   document.addEventListener("fullscreenchange", function () {
+    if (panicActive && panicEl) {
+      const host = panicHost();
+      if (panicEl.parentElement !== host) {
+        if (panicEl.parentElement) panicEl.parentElement.removeChild(panicEl);
+        host.appendChild(panicEl);
+      }
+      setPanicBackgroundInert(host);
+      focusPanicEl();
+    }
     if (!player) return;
     syncPlayerMetrics();
     renderFilters();

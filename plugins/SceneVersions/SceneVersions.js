@@ -947,13 +947,30 @@
     var _d = useState(false);
     var saving = _d[0];
     var setSaving = _d[1];
-    var _e = useState(null);
-    var error = _e[0];
-    var setError = _e[1];
+    // SV-1: loading and saving are separate failure domains. A save failure
+    // keeps the loaded scene list and the user's draft on screen; only a
+    // load failure may replace the whole tab (Retry then reloads from the
+    // server and would discard a draft).
+    var _loadErrorState = useState(null);
+    var loadError = _loadErrorState[0];
+    var setLoadError = _loadErrorState[1];
+    var _saveErrorState = useState(null);
+    var saveError = _saveErrorState[0];
+    var setSaveError = _saveErrorState[1];
     var _f = useState(false);
     var dirty = _f[0];
     var setDirty = _f[1];
     var loadedIdsRef = useRef([]);
+    // Guards the async "Show more suggestions" request: a rejected promise
+    // used to leave suggestionLoadingMore true forever (no catch), which kept
+    // the Show more button disabled for the rest of the tab's life.
+    var mountedRef = useRef(true);
+    useEffect(function () {
+      mountedRef.current = true;
+      return function () {
+        mountedRef.current = false;
+      };
+    }, []);
     var _g = useState([]); // loaded pool of same-folder candidates
     var suggestionPool = _g[0];
     var setSuggestionPool = _g[1];
@@ -997,7 +1014,8 @@
       function () {
         var cancelled = false;
         setLoading(true);
-        setError(null);
+        setLoadError(null);
+        setSaveError(null);
         loadRelatedScenes(scene.id, {
           onIds: function (filtered) {
             if (cancelled) return;
@@ -1014,7 +1032,7 @@
           onError: function (err) {
             if (cancelled) return;
             console.error("SceneVersions: load failed", err);
-            setError(err.message || String(err));
+            setLoadError(err.message || String(err));
             setLoading(false);
           },
         });
@@ -1165,17 +1183,23 @@
 
     var handleSave = useCallback(function () {
       setSaving(true);
-      setError(null);
+      // Only the save error is cleared: a load error would not be reachable
+      // here (the tab is replaced by the load-error view) and must not be
+      // hidden if it ever is.
+      setSaveError(null);
       syncBidirectional(scene.id, relatedIds, loadedIdsRef.current)
         .then(function () {
           loadedIdsRef.current = relatedIds.slice();
           setDirty(false);
           setSaving(false);
+          setSaveError(null);
           Toast.success("Related scenes updated");
         })
         .catch(function (err) {
           console.error("SceneVersions: save failed", err);
-          setError(err.message || String(err));
+          // The draft, the suggestions and the loaded list stay exactly as
+          // they are, so Save can be pressed again to retry.
+          setSaveError(err.message || String(err));
           setSaving(false);
           Toast.error("Failed to save related scenes");
         });
@@ -1185,14 +1209,14 @@
       var saved = loadedIdsRef.current.slice();
       setRelatedIds(saved);
       setDirty(false);
-      setError(null);
+      setSaveError(null);
       loadScenesByIds(saved)
         .then(function (scenes) {
           setRelatedScenes(scenes || []);
         })
         .catch(function (err) {
           console.error("SceneVersions: discard reload failed", err);
-          setError(err.message || String(err));
+          setLoadError(err.message || String(err));
         });
     }, []);
 
@@ -1228,15 +1252,27 @@
       if (!folderPath) return;
       var nextPage = suggestionPage + 1;
       setSuggestionLoadingMore(true);
-      fetchSuggestionPage(folderPath, nextPage).then(function (result) {
-        setSuggestionPool(function (prev) {
-          return mergeScenePool(prev, result.scenes);
+      fetchSuggestionPage(folderPath, nextPage)
+        .then(function (result) {
+          if (!mountedRef.current) return;
+          setSuggestionPool(function (prev) {
+            return mergeScenePool(prev, result.scenes);
+          });
+          setSuggestionPage(nextPage);
+          setSuggestionHasMore(!!result.hasMore);
+          setSuggestionVisible(suggestionVisible + SUGGESTION_VISIBLE_STEP);
+        })
+        .catch(function (err) {
+          if (!mountedRef.current) return;
+          // Keep suggestionPage untouched and merge nothing, so the next
+          // click retries the same page; reset the in-flight flag in the
+          // trailing then so Show more is never stuck disabled.
+          console.warn("SceneVersions: failed to load more suggestions", err);
+          Toast.error("Couldn't load more suggestions");
+        })
+        .then(function () {
+          if (mountedRef.current) setSuggestionLoadingMore(false);
         });
-        setSuggestionPage(nextPage);
-        setSuggestionHasMore(!!result.hasMore);
-        setSuggestionLoadingMore(false);
-        setSuggestionVisible(suggestionVisible + SUGGESTION_VISIBLE_STEP);
-      });
     }
 
     // ── Render ──────────────────────────────────────────────────────
@@ -1256,8 +1292,9 @@
       );
     }
 
-    // Error state
-    if (error) {
+    // Error state — only a failed load replaces the tab. A save failure is
+    // shown inline in the normal view so the draft survives.
+    if (loadError) {
       return h(
         "div",
         { className: "scene-versions-tab" },
@@ -1269,7 +1306,7 @@
             { className: "mb-2" },
             h("strong", null, "Couldn\u2019t load related scenes"),
             ": ",
-            error
+            loadError
           ),
           h(
             "div",
@@ -1281,7 +1318,7 @@
                 size: "sm",
                 onClick: function () {
                   setLoading(true);
-                  setError(null);
+                  setLoadError(null);
                   loadRelatedScenes(scene.id, {
                     onIds: function (filtered) {
                       loadedIdsRef.current = filtered.slice();
@@ -1293,7 +1330,7 @@
                       setLoading(false);
                     },
                     onError: function (err) {
-                      setError(err.message || String(err));
+                      setLoadError(err.message || String(err));
                       setLoading(false);
                     },
                   });
@@ -1309,6 +1346,25 @@
     return h(
       "div",
       { className: "scene-versions-tab" },
+      // Save failures are visible, explained and retryable from the same
+      // Save button: the draft below is untouched and dirty stays true.
+      saveError
+        ? h(
+            Alert,
+            { variant: "danger", className: "scene-versions-alert", role: "alert" },
+            h(
+              "p",
+              { className: "mb-0" },
+              "Couldn\u2019t save: your changes are still in this draft \u2014 press Save to try again."
+            ),
+            h(
+              "details",
+              { className: "scene-versions-alert__detail" },
+              h("summary", null, "Error details"),
+              h("span", null, saveError)
+            )
+          )
+        : null,
       // Related scenes list (shown first so the user sees what's linked
       // immediately on opening the tab, without scrolling past the editor)
       h(
@@ -1851,7 +1907,7 @@
             )
           )
         );
-        return [{ children: newChildren }];
+        return [Object.assign({}, props, { children: newChildren })];
       } catch (e) {
         console.error("SceneVersions: ScenePage.Tabs patch failed", e);
         return [props];
@@ -1868,7 +1924,7 @@
             h(RelatedScenesTab, { scene: props.scene })
           )
         );
-        return [{ children: newChildren }];
+        return [Object.assign({}, props, { children: newChildren })];
       } catch (e) {
         console.error("SceneVersions: ScenePage.TabContent patch failed", e);
         return [props];

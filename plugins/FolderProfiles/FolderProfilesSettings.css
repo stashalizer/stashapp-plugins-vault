@@ -250,13 +250,23 @@
 }
 
 .fp-btn--primary {
-  color: #fff;
-  background: var(--fp-accent);
-  border-color: var(--fp-accent);
+  /* Carbon Arc repaints --bs-primary to its signal and ships an ink colour
+     for text on it (#c2a176 with #17140f), where white is only 2.43:1. Read
+     the theme's own pair first and keep the stock host values as fallbacks:
+     Bootstrap 4's primary (#137cbd) is dark enough for white, and a host
+     with no --bs-primary at all lands on the same blue. */
+  color: var(--ca-arc-ink, #fff);
+  background: var(--ca-arc, var(--bs-primary, #137cbd));
+  border-color: var(--ca-arc, var(--bs-primary, #137cbd));
 }
 
+/* Hover feedback is a ring, not a filter: brightness() lightens the fill
+   while the text stays put, which pushes white below 4.5:1 on the stock
+   blue and lightens the signal under the ink in Carbon Arc. A 40 % signal
+   ring is visible on the dark canvas without changing the fill at all
+   (12 % is barely there), and it follows a custom signal through --ca-arc-40. */
 .fp-btn--primary:hover:not(:disabled) {
-  filter: brightness(1.08);
+  box-shadow: 0 0 0 2px var(--ca-arc-40, rgba(19, 124, 189, 0.4));
 }
 
 .fp-btn--danger {

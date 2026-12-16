@@ -44,9 +44,18 @@
 
   const CONFIG_KEY = "QuestingAdventurer";
   const LEGACY_CONFIG_KEY = "SceneRules";
-  const DEFAULT_OPACITY = 0.6;
+  // The panel's background alpha is a legibility control, not a transparency
+  // toy. Over a pure white frame the tint is all the text sits on, and 0.6
+  // alpha left the tertiary text at 2.41:1. 0.68 is the lowest floor that
+  // keeps all three text tiers at 4.5:1 (with the alpha values in
+  // QuestingAdventurer.css); the default sits one step above it. Stored
+  // values below the floor are lifted on load, which is also how an old 0.6
+  // default migrates without rewriting the config.
+  const MIN_OPACITY = 0.68;
+  const DEFAULT_OPACITY = 0.72;
   const DEFAULT_PANEL_POS = { top: 8, right: 8 };
   const DEFAULT_PANEL_WIDTH = 360;
+  const PANEL_ID = "questing-adventurer-panel";
 
   let state = {
     moves: [],
@@ -70,7 +79,17 @@
     // the user's preferred panel state survives reloads.
     showManualControls: false,
   };
+  // Set when loadState() failed to read the stored config. Saves are then
+  // refused outright: the in-memory state is defaults, and writing it would
+  // overwrite the server config (and any tagBindings it carries). Cleared by
+  // the next successful loadState().
+  let stateReadFailed = false;
   let editingId = null;
+  // One-shot focus destination for the next render(): "chip" after collapsing
+  // (focus the new chip button), "panel" after expanding (focus the first
+  // operable control, or the panel itself). Set by the collapse toggle only;
+  // every other render restores focus by identity instead.
+  let pendingFocus = null;
   let saving = false;
   let pendingSave = false;
   let dragState = null; // { sourceId, startX, startY, isDragging, ghost, sourceRow, list, panel }
@@ -831,6 +850,15 @@
     return state.triggers.filter(isTriggerEligible);
   }
 
+  // The active triggers the expanded list actually renders. Shared by
+  // renderActiveList and the keyboard reorder, so an up/down step always
+  // moves past a row the user can see rather than a hidden inactive one.
+  function getVisibleActiveTriggers() {
+    return state.triggers.filter(function (t) {
+      return t.active === true && (isTriggerEligible(t) || isTriggerAutoPinned(t));
+    });
+  }
+
   function attachTimelinePrompts() {
     if (timelineCleanup) timelineCleanup();
     const video = document.querySelector("#VideoJsPlayer video");
@@ -1555,6 +1583,56 @@
     render();
   }
 
+  // The ordered ids of one row container exactly as the overlay renders them:
+  // visible active triggers at the top level, or a parent trigger's attached
+  // moves that still exist in the library. Keyboard reorder steps through this
+  // list so one press moves the row one visible position, the same unit drag
+  // and drop works in.
+  function visibleSiblingIds(id, parentId) {
+    if (!parentId) {
+      return getVisibleActiveTriggers().map(function (t) { return t.id; });
+    }
+    const parent = state.triggers.find(function (t) { return t.id === parentId; });
+    if (!parent || !Array.isArray(parent.attachedMoveIds)) return [];
+    return parent.attachedMoveIds.filter(function (moveId) {
+      return state.moves.some(function (m) { return m.id === moveId; });
+    });
+  }
+
+  // The name announced after a keyboard move: trigger name at the top level,
+  // move text inside a trigger.
+  function rowLabel(id, parentId) {
+    if (!parentId) {
+      const trigger = state.triggers.find(function (t) { return t.id === id; });
+      return trigger ? trigger.name : "";
+    }
+    const move = state.moves.find(function (m) { return m.id === id; });
+    return move ? move.text : "";
+  }
+
+  // Move one row up or down (delta -1 / +1) inside its own container. Returns
+  // { position (1-based), total } or null when the row is already at the end
+  // in that direction. Reuses reorder() so persistence and render stay in one
+  // place; the caller announces the new position.
+  function keyboardReorder(id, parentId, delta) {
+    const siblings = visibleSiblingIds(id, parentId || null);
+    const index = siblings.indexOf(id);
+    if (index === -1) return null;
+    const targetIndex = index + delta;
+    if (targetIndex < 0 || targetIndex >= siblings.length) return null;
+    // reorder(sourceId, beforeId, parentId) inserts before `beforeId`; moving
+    // down means inserting before whatever follows the row it swaps with
+    // (null appends at the end of the container).
+    const beforeId =
+      delta > 0
+        ? targetIndex + 1 < siblings.length
+          ? siblings[targetIndex + 1]
+          : null
+        : siblings[targetIndex];
+    reorder(id, beforeId, parentId || null);
+    return { position: targetIndex + 1, total: siblings.length };
+  }
+
   function maybeAutoScroll(listEl, clientY) {
     if (!listEl) return;
     const rect = listEl.getBoundingClientRect();
@@ -1716,7 +1794,7 @@
           triggers: triggers,
           // Don't set collapsed here — let loadState apply the dynamic default
           // (expanded if there are active triggers, collapsed otherwise).
-          opacity: typeof legacy.opacity === "number" ? legacy.opacity : 0.6,
+          opacity: typeof legacy.opacity === "number" ? legacy.opacity : DEFAULT_OPACITY,
           panelPos:
             legacy.panelPos && typeof legacy.panelPos.top === "number" && typeof legacy.panelPos.right === "number"
               ? { top: legacy.panelPos.top, right: legacy.panelPos.right }
@@ -1773,6 +1851,9 @@
   async function loadState() {
     try {
       const stored = (await storage.loadConfig()) || {};
+      // The read succeeded, so later saves (including the v1'→v2 migration
+      // write just below) may proceed again.
+      stateReadFailed = false;
       // v2 format has both `moves` and `triggers` arrays.
       if (Array.isArray(stored.moves) && Array.isArray(stored.triggers)) {
         state.moves = stored.moves.map(function (m) {
@@ -1820,7 +1901,7 @@
         typeof stored.opacity === "number" && !Number.isNaN(stored.opacity)
           ? stored.opacity
           : DEFAULT_OPACITY;
-      state.opacity = Math.min(1, Math.max(0, o));
+      state.opacity = Math.min(1, Math.max(MIN_OPACITY, o));
       state.showAddControls = stored.showAddControls === true;
       state.showManualControls = stored.showManualControls === true;
       if (stored.hardware && typeof stored.hardware === "object") {
@@ -1858,6 +1939,7 @@
       }
     } catch (err) {
       console.error("QuestingAdventurer: failed to load configuration:", err);
+      stateReadFailed = true;
       state.moves = [];
       state.triggers = [];
       state.collapsed = true;
@@ -1867,6 +1949,14 @@
   }
 
   async function queueSave() {
+    if (stateReadFailed) {
+      // The stored config was never read: an edit in this state is based on
+      // defaults, so saving it would overwrite the real rules/bindings.
+      console.warn("QuestingAdventurer: configuration not loaded; save skipped");
+      saving = false;
+      pendingSave = false;
+      return;
+    }
     if (saving) {
       pendingSave = true;
       return;
@@ -2003,14 +2093,21 @@
     panel.style.height = "";
     panel.style.setProperty("--qa-bg-alpha", state.opacity);
     try {
-      const chip = document.createElement("div");
+      // A real <button type="button">, not a div: Enter and Space activate it
+      // natively, Tab reaches it, and it is announced as a button. The chip
+      // only exists while collapsed, so aria-expanded is false here and
+      // aria-controls points at the panel it expands.
+      const chip = document.createElement("button");
+      chip.type = "button";
       chip.className = "questing-adventurer-panel__chip";
       chip.dataset.action = "toggle-collapse";
       chip.dataset.dragThreshold = "true";
       chip.title = "Click to expand · Drag to move";
+      chip.setAttribute("aria-expanded", "false");
+      chip.setAttribute("aria-controls", PANEL_ID);
       chip.setAttribute(
         "aria-label",
-        "\ud83d\uddfa\ufe0f Triggers (" + getActiveTriggerCount() + "). Click to expand, drag to move."
+        "Triggers (" + getActiveTriggerCount() + "). Expand panel. Drag to move."
       );
       // Icon / label / count as separate spans so the count can be set in
       // tabular figures on an accent pill instead of sitting inside a run of
@@ -2140,7 +2237,7 @@
     opacitySlider.type = "range";
     opacitySlider.className = "questing-adventurer-panel__opacity-slider";
     opacitySlider.dataset.action = "opacity-slider";
-    opacitySlider.min = "0";
+    opacitySlider.min = String(MIN_OPACITY);
     opacitySlider.max = "1";
     opacitySlider.step = "0.05";
     opacitySlider.value = String(state.opacity);
@@ -2150,7 +2247,8 @@
     opacitySlider.addEventListener("input", function () {
       const v = parseFloat(opacitySlider.value);
       if (Number.isNaN(v)) return;
-      state.opacity = Math.min(1, Math.max(0, v));
+      state.opacity = Math.min(1, Math.max(MIN_OPACITY, v));
+      opacitySlider.value = String(state.opacity);
       panel.style.setProperty("--qa-bg-alpha", state.opacity);
       opacityBtn.textContent = getOpacityIcon(state.opacity);
       opacitySlider.title = "Panel background opacity (" + Math.round(state.opacity * 100) + "%)";
@@ -2186,9 +2284,7 @@
     const list = document.createElement("div");
     list.className = "questing-adventurer-panel__list";
 
-    const activeTriggers = state.triggers.filter(function (t) {
-      return t.active === true && (isTriggerEligible(t) || isTriggerAutoPinned(t));
-    });
+    const activeTriggers = getVisibleActiveTriggers();
     if (activeTriggers.length === 0) {
       const empty = document.createElement("div");
       empty.className = "questing-adventurer-panel__empty";
@@ -2281,6 +2377,125 @@
     syncButtons();
   }
 
+  // ---------------------------------------------------------------------------
+  // Focus and scroll across a render
+  //
+  // render() clears every child of the panel and rebuilds the DOM, so without
+  // help the browser drops focus to <body> and resets the scroll offset on
+  // every action. Controls are identified by the data attributes the click
+  // delegation already uses (action + id + parent trigger); after the rebuild
+  // the same identity is looked up and focused again, with preventScroll so
+  // the restored scroll offset stays put.
+  // ---------------------------------------------------------------------------
+
+  function focusIdentity(el) {
+    if (!el || el.nodeType !== 1) return null;
+    if (el.classList && el.classList.contains("questing-adventurer-panel__edit-input")) {
+      return "edit|" + (el.dataset.id || "");
+    }
+    if (el.classList && el.classList.contains("questing-adventurer-panel__input")) return "footer-input";
+    const action = el.dataset ? el.dataset.action : "";
+    if (!action) return null;
+    // moveId is only on the manual "attach move" selects: two of them share
+    // every other attribute, so without it focus would jump to the first row.
+    return [
+      action,
+      el.dataset.id || "",
+      el.dataset.triggerId || "",
+      el.dataset.moveId || "",
+    ].join("|");
+  }
+
+  function findFocusTarget(panel, identity) {
+    if (!identity) return null;
+    if (identity === "footer-input") return panel.querySelector(".questing-adventurer-panel__input");
+    const parts = identity.split("|");
+    if (parts[0] === "edit") {
+      const inputs = panel.querySelectorAll(".questing-adventurer-panel__edit-input");
+      for (let i = 0; i < inputs.length; i++) {
+        if ((inputs[i].dataset.id || "") === parts[1]) return inputs[i];
+      }
+      return null;
+    }
+    const candidates = panel.querySelectorAll('[data-action="' + parts[0] + '"]');
+    for (let i = 0; i < candidates.length; i++) {
+      if (focusIdentity(candidates[i]) === identity) return candidates[i];
+    }
+    return null;
+  }
+
+  // A control whose replacement cannot take focus keeps focus on the same
+  // row. A reorder button that reached the end of its list is disabled; a
+  // completion button swaps its action on every toggle. The listed identities
+  // are tried in order before the panel fallback.
+  function relatedFocusIdentities(identity) {
+    const parts = identity.split("|");
+    const action = parts[0];
+    const rest = parts.slice(1).join("|");
+    if (action === "move-up" || action === "move-down") {
+      return [
+        (action === "move-up" ? "move-down" : "move-up") + "|" + rest,
+        "rename|" + rest,
+      ];
+    }
+    if (action === "complete-move" || action === "uncomplete-move") {
+      return [(action === "complete-move" ? "uncomplete-move" : "complete-move") + "|" + rest];
+    }
+    return [];
+  }
+
+  /** Snapshot what must survive the child wipe in render(). */
+  function captureRenderState(panel) {
+    const active = document.activeElement;
+    const list = panel.querySelector(".questing-adventurer-panel__list");
+    return {
+      // Only focus that is inside the panel belongs to us — never pull focus
+      // away from a page input the user is typing in.
+      focused: active && panel.contains(active) ? focusIdentity(active) : null,
+      scrollTop: panel.scrollTop,
+      listScrollTop: list ? list.scrollTop : 0,
+    };
+  }
+
+  /** Restore scroll offsets and focus after render() rebuilt the children. */
+  function applyFocusRestore(panel, restore) {
+    // Scroll first: the focus call below uses preventScroll so it cannot undo
+    // these.
+    panel.scrollTop = restore.scrollTop;
+    const list = panel.querySelector(".questing-adventurer-panel__list");
+    if (list) list.scrollTop = restore.listScrollTop;
+
+    let target = null;
+    if (pendingFocus === "chip") {
+      target = panel.querySelector(".questing-adventurer-panel__chip");
+    } else if (pendingFocus === "panel") {
+      // Expanding with the keyboard lands on the first operable control, or on
+      // the panel itself (tabindex="-1") when every control is disabled.
+      target = panel.querySelector("button:not([disabled]), input:not([disabled])") || panel;
+    } else if (restore.focused) {
+      const identities = [restore.focused].concat(relatedFocusIdentities(restore.focused));
+      for (const identity of identities) {
+        const candidate = findFocusTarget(panel, identity);
+        if (candidate && !candidate.disabled) {
+          target = candidate;
+          break;
+        }
+      }
+      // The row went away (deleted) or its only control is disabled: park
+      // focus on the panel container rather than letting it fall to <body>.
+      if (!target) target = panel;
+    }
+    pendingFocus = null;
+
+    if (target && target !== document.activeElement && typeof target.focus === "function") {
+      try {
+        target.focus({ preventScroll: true });
+      } catch (err) {
+        target.focus();
+      }
+    }
+  }
+
   function render() {
     let panel = document.querySelector(".questing-adventurer-panel");
     if (!panel) {
@@ -2299,6 +2514,10 @@
     panel.style.top = state.panelPos.top + "px";
     panel.style.right = state.panelPos.right + "px";
 
+    // Capture focus identity and scroll offsets before the wipe below; both
+    // are restored once the new children exist.
+    const restore = captureRenderState(panel);
+
     clearChildren(panel);
 
     if (state.collapsed) {
@@ -2306,6 +2525,7 @@
       // Collapsed panels have no resizable edges — this also strips any
       // handles that survived from the expanded state.
       syncResizeHandles(panel);
+      applyFocusRestore(panel, restore);
       return;
     }
 
@@ -2348,6 +2568,24 @@
     // for "the panel can't be resized by dragging" — see the Edge resize
     // block below.
     syncResizeHandles(panel);
+    applyFocusRestore(panel, restore);
+  }
+
+  // One row control carrying everything the click delegation and the
+  // focus restore need: data-action, the row's id, and (for a move attached to
+  // a trigger) the parent trigger id. Buttons inside __controls inherit the
+  // shared control size / hover / disabled rules from the stylesheet.
+  function createRowControl(action, id, parentTriggerId, glyph, title, ariaLabel, disabled) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.dataset.action = action;
+    btn.dataset.id = id;
+    if (parentTriggerId) btn.dataset.triggerId = parentTriggerId;
+    btn.title = title;
+    btn.setAttribute("aria-label", ariaLabel);
+    btn.textContent = glyph;
+    if (disabled) btn.disabled = true;
+    return btn;
   }
 
   function renderTrigger(list, trigger) {
@@ -2413,6 +2651,27 @@
     const controls = document.createElement("span");
     controls.className = "questing-adventurer-panel__controls";
 
+    // Explicit rename and keyboard reorder. The name is still double-click
+    // editable, but a pointer-only affordance leaves keyboard users with no
+    // way to rename or reorder (drag and drop is pointer-only). Up/down are
+    // disabled at the ends of the visible list; their aria-labels name the
+    // trigger and the direction.
+    const triggerSiblings = visibleSiblingIds(trigger.id, null);
+    const triggerPos = triggerSiblings.indexOf(trigger.id);
+    const renameBtn = createRowControl(
+      "rename", trigger.id, null, "\u270e",
+      "Rename trigger", "Rename trigger " + trigger.name, false
+    );
+    const upBtn = createRowControl(
+      "move-up", trigger.id, null, "\u2191",
+      "Move up", "Move trigger " + trigger.name + " up", triggerPos <= 0
+    );
+    const downBtn = createRowControl(
+      "move-down", trigger.id, null, "\u2193",
+      "Move down", "Move trigger " + trigger.name + " down",
+      triggerPos === -1 || triggerPos >= triggerSiblings.length - 1
+    );
+
     const addBtn = document.createElement("button");
     addBtn.dataset.action = "add-move-into";
     addBtn.dataset.id = trigger.id;
@@ -2425,6 +2684,9 @@
     delBtn.title = "Deactivate trigger";
     delBtn.textContent = "\u00d7";
 
+    controls.appendChild(renameBtn);
+    controls.appendChild(upBtn);
+    controls.appendChild(downBtn);
     controls.appendChild(addBtn);
     controls.appendChild(delBtn);
     row.appendChild(controls);
@@ -2517,12 +2779,35 @@
       controls.appendChild(doneBtn);
     }
 
+    // Same explicit rename + keyboard reorder as trigger rows. The attached
+    // move lives inside its parent trigger's attachedMoveIds, so the parent
+    // id rides along on data-trigger-id: a move can be attached to two
+    // triggers and both rows share the move id.
+    const moveSiblings = parentTriggerId ? visibleSiblingIds(move.id, parentTriggerId) : [];
+    const movePos = moveSiblings.indexOf(move.id);
+    const renameBtn = createRowControl(
+      "rename", move.id, parentTriggerId || null, "\u270e",
+      "Rename move", "Rename move " + move.text, false
+    );
+    const upBtn = createRowControl(
+      "move-up", move.id, parentTriggerId || null, "\u2191",
+      "Move up", "Move " + move.text + " up", movePos <= 0
+    );
+    const downBtn = createRowControl(
+      "move-down", move.id, parentTriggerId || null, "\u2193",
+      "Move down", "Move " + move.text + " down",
+      movePos === -1 || movePos >= moveSiblings.length - 1
+    );
+
     const delBtn = document.createElement("button");
     delBtn.dataset.action = "delete-move";
     delBtn.dataset.id = move.id;
     delBtn.title = "Delete move";
     delBtn.textContent = "\u00d7";
 
+    controls.appendChild(renameBtn);
+    controls.appendChild(upBtn);
+    controls.appendChild(downBtn);
     controls.appendChild(delBtn);
     row.appendChild(controls);
     list.appendChild(row);
@@ -2898,11 +3183,36 @@
     const panel = document.querySelector(".questing-adventurer-panel");
 
     switch (action) {
-      case "toggle-collapse":
+      case "toggle-collapse": {
         state.collapsed = !state.collapsed;
+        // The clicked chip/close button is about to be replaced by the other
+        // surface: put focus on the new chip when collapsing, and on the
+        // first operable control (or the panel) when expanding. Without this
+        // a keyboard user is dropped on <body>.
+        pendingFocus = state.collapsed ? "chip" : "panel";
         queueSave();
         render();
         break;
+      }
+      case "rename":
+        if (id) {
+          editingId = id;
+          render();
+        }
+        break;
+      case "move-up":
+      case "move-down": {
+        if (!id) break;
+        const parentId = el.dataset.triggerId || null;
+        const label = rowLabel(id, parentId);
+        const moved = keyboardReorder(id, parentId, action === "move-up" ? -1 : 1);
+        if (moved) {
+          announceToAria(
+            "Moved " + (label || "item") + " to position " + moved.position + " of " + moved.total + "."
+          );
+        }
+        break;
+      }
       case "opacity-reset":
         if (e.ctrlKey || e.metaKey) {
           state.opacity = DEFAULT_OPACITY;
@@ -2999,8 +3309,12 @@
 
   function startPanelDrag(e) {
     // Don't start a panel drag when the user is pressing a button inside the
-    // header (penalty, reward, opacity icon, close).
-    if (e.target.closest("button") || e.target.closest("input")) return;
+    // header (penalty, reward, opacity icon, close) or an input. The collapsed
+    // chip is a real <button> for keyboard access but doubles as the drag
+    // handle, so it is exempt here: its own pointerdown calls this function
+    // and the 5px threshold below decides between a click-to-expand and a drag.
+    const pressed = e.target.closest("button") || e.target.closest("input");
+    if (pressed && !pressed.classList.contains("questing-adventurer-panel__chip")) return;
     if (e.button !== undefined && e.button !== 0) return;
     const panel = document.querySelector(".questing-adventurer-panel");
     if (!panel) return;
@@ -3265,6 +3579,10 @@
     // <dialog showModal()>, no page inertness.
     const panel = document.createElement("div");
     panel.className = "questing-adventurer-panel";
+    // Stable id for the chip's aria-controls, and a programmatic focus target
+    // (tabindex="-1") for the expand path when no control is operable.
+    panel.id = PANEL_ID;
+    panel.tabIndex = -1;
     panel.addEventListener("click", handleClick);
     panel.addEventListener("dblclick", handleDblClick);
 

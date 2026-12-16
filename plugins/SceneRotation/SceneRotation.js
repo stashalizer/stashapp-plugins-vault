@@ -94,9 +94,9 @@
   // Any element showing scene media. Narrow enough to be cheap on image-heavy
   // pages (a gallery grid would otherwise match every thumbnail).
   var MEDIA_SELECTOR = 'video[src*="/scene/"], img[src*="/scene/"]';
-  // Safety net for SPA transitions that fire neither popstate nor
-  // `stash:location` (the player element can be swapped without a route
-  // change). One pass is a getElementById plus two regexes — cheap.
+  // Only runs while a player is mounted (see startTick/stopTick): a fallback
+  // for SPA transitions that fire neither popstate nor `stash:location`, so
+  // an idle card grid or channel page never pays for a full pass per second.
   var TICK_MS = 1000;
   var COVER_JPEG_QUALITY = 0.92;
   // Rotation is decided by clicking, and getting to 180 means two clicks. The
@@ -141,10 +141,24 @@
   var cache = Object.create(null);
   var inflight = Object.create(null); // sceneId -> Promise<record>
   // The card grid needs the angle of every scene it shows, and asking per card
-  // would be dozens of requests. One query loads every scene that carries the
-  // field; after that, "not in cache" means "not rotated" and needs no lookup.
+  // would be dozens of requests. The bulk index reads every scene carrying the
+  // field in stable id-sorted pages; after that, "not in cache" means "not
+  // rotated" and needs no lookup.
+  //
+  // A rejected batch query must not be retried on every sync pass: back off
+  // exponentially, and after INDEX_MAX_ATTEMPTS give up on the bulk index for
+  // this page session (player scenes still resolve through readScene(), and
+  // cards simply stay unrotated rather than firing a request per card).
+  var INDEX_PAGE_SIZE = 500;
+  var INDEX_MAX_PAGES = 50;
+  var INDEX_MAX_ATTEMPTS = 3;
+  var INDEX_RETRY_BASE_MS = 2000;
+  var INDEX_RETRY_MAX_MS = 60000;
   var indexLoaded = false;
   var indexRequest = null;
+  var indexAttempts = 0;
+  var indexRetryAt = 0;
+  var indexUnavailable = false;
   var NOT_ROTATED = { rotation: 0, cover: null, screenshot: "" };
   // { sceneId, target, timer, waiters } — one pending write, latest angle wins
   var pendingSave = null;
@@ -166,6 +180,9 @@
   var boundVideo = null;
   var styleWatcher = null; // watches the player video's inline style
   var boundMedia = new WeakSet(); // media elements already listening for load
+  var observedMedia = new WeakSet(); // media elements observed for resize
+  var resizeObserver = null; // invalidates the cached scale when a box changes
+  var tickTimer = null; // player-only sync interval (see startTick/stopTick)
   var syncQueued = false;
 
   // ── Data layer ──────────────────────────────────────────────────────
@@ -262,34 +279,96 @@
     return request;
   }
 
-  // One query for every rotated scene in the library. A library where nobody
-  // uses the plugin costs one request returning an empty list; a library where
-  // a few hundred scenes are rotated costs one request returning a few hundred
-  // {id, custom_fields} rows. Either way the card grid then renders without a
-  // lookup per card.
-  function preload() {
-    if (indexLoaded) return Promise.resolve(true);
-    if (indexRequest) return indexRequest;
-    indexRequest = graphql(
-      "query ($filter: SceneFilterType) { findScenes(scene_filter: $filter, filter: { per_page: -1 }) { scenes { id custom_fields paths { screenshot } } } }",
-      { filter: { custom_fields: [{ field: FIELD_KEY, modifier: "NOT_NULL" }] } }
-    )
-      .then(function (data) {
-        var scenes = (data && data.findScenes && data.findScenes.scenes) || [];
+  // Read the bulk index in stable id-sorted pages. A library where nobody uses
+  // the plugin costs one page returning an empty list; a large index is read
+  // in INDEX_PAGE_SIZE pages up to INDEX_MAX_PAGES (50 = 25,000 scenes).
+  // Exceeding that limit throws: an incomplete index must never be marked
+  // "loaded", or the missing scenes would look unrotated for the session.
+  function fetchIndexPage(page) {
+    return graphql(
+      "query ($filter: SceneFilterType, $page: Int!) { findScenes(scene_filter: $filter, filter: { page: $page, per_page: " +
+        INDEX_PAGE_SIZE +
+        ', sort: "id", direction: "ASC" }) { scenes { id custom_fields paths { screenshot } } } }',
+      {
+        filter: { custom_fields: [{ field: FIELD_KEY, modifier: "NOT_NULL" }] },
+        page: page,
+      }
+    ).then(function (data) {
+      return (data && data.findScenes && data.findScenes.scenes) || [];
+    });
+  }
+
+  function preloadIndex() {
+    var page = 1;
+
+    function step() {
+      return fetchIndexPage(page).then(function (scenes) {
         scenes.forEach(function (scene) {
           if (!scene || scene.id === undefined) return;
           cache[String(scene.id)] = recordFrom(scene);
         });
+        if (scenes.length < INDEX_PAGE_SIZE) return true;
+        page += 1;
+        if (page > INDEX_MAX_PAGES) {
+          throw new Error("bulk index exceeded " + INDEX_MAX_PAGES + " pages");
+        }
+        return step();
+      });
+    }
+
+    return step();
+  }
+
+  function resetIndexFailure() {
+    indexAttempts = 0;
+    indexRetryAt = 0;
+    indexUnavailable = false;
+  }
+
+  /**
+   * Load the bulk index once, with exponential backoff on failure.
+   *
+   * Returns a promise of true (index loaded), false (in flight/backoff/
+   * unavailable — callers fall back to readScene() or leave cards unrotated),
+   * never a rejected promise. Once INDEX_MAX_ATTEMPTS consecutive failures
+   * occur, indexUnavailable stays true for this page session: decorate() stops
+   * asking, while the player still uses the per-scene query.
+   */
+  function preload() {
+    if (indexLoaded) return Promise.resolve(true);
+    if (indexUnavailable) return Promise.resolve(false);
+    if (indexRequest) return indexRequest;
+    if (indexRetryAt > 0 && Date.now() < indexRetryAt) return Promise.resolve(false);
+
+    indexRequest = preloadIndex()
+      .then(function () {
         indexLoaded = true;
+        resetIndexFailure();
         return true;
       })
       .catch(function (err) {
-        // Older Stash, or a filter shape this version does not accept: fall
-        // back to a lookup per scene instead of failing the whole feature.
-        console.warn(
-          "SceneRotation: bulk index unavailable, falling back to per-scene lookups",
-          err
-        );
+        indexAttempts += 1;
+        if (indexAttempts >= INDEX_MAX_ATTEMPTS) {
+          indexUnavailable = true;
+          console.warn(
+            "SceneRotation: bulk index unavailable after " +
+              indexAttempts +
+              " attempts; cards stay unrotated and player scenes fall back to per-scene lookups",
+            err
+          );
+        } else {
+          indexRetryAt =
+            Date.now() +
+            Math.min(INDEX_RETRY_MAX_MS, INDEX_RETRY_BASE_MS * Math.pow(2, indexAttempts - 1));
+          console.warn(
+            "SceneRotation: bulk index request failed (" +
+              indexAttempts +
+              "/" +
+              INDEX_MAX_ATTEMPTS +
+              "); retrying later",
+            err
+          );
+        }
         return false;
       })
       .then(function (ok) {
@@ -444,7 +523,36 @@
     return spec;
   }
 
+  // ResizeObserver invalidates the cached rotation (its scale depends on box
+  // and intrinsic sizes) without applyTo reading layout on every steady pass.
+  function ensureResizeObserver() {
+    if (resizeObserver || typeof ResizeObserver !== "function") return resizeObserver;
+    resizeObserver = new ResizeObserver(function (entries) {
+      for (var i = 0; i < entries.length; i += 1) {
+        var target = entries[i] && entries[i].target;
+        if (target && target.dataset) target.dataset.sceneRotationDirty = "1";
+      }
+      scheduleSync();
+    });
+    return resizeObserver;
+  }
+
+  function observeMedia(el) {
+    if (!el || observedMedia.has(el)) return;
+    var observer = ensureResizeObserver();
+    if (!observer) return;
+    observedMedia.add(el);
+    observer.observe(el);
+  }
+
+  function unobserveMedia(el) {
+    if (!el || !observedMedia.has(el)) return;
+    observedMedia.delete(el);
+    if (resizeObserver) resizeObserver.unobserve(el);
+  }
+
   function clearRotation(el) {
+    unobserveMedia(el);
     el.style.removeProperty("transform-origin");
     if (CAN_ROTATE_PROP) {
       el.style.removeProperty("rotate");
@@ -454,6 +562,7 @@
     }
     delete el.dataset.sceneRotation;
     delete el.dataset.sceneRotationKey;
+    delete el.dataset.sceneRotationDirty;
     delete el.dataset.sceneRotationStyle;
   }
 
@@ -469,24 +578,33 @@
   // behind. A per-property comparison would depend on how the browser
   // normalises numbers; this only depends on "has anything changed since I last
   // looked", which is exactly the question being asked.
+  //
+  // Steady state reads no layout: only dataset/attribute comparisons. Every
+  // clientWidth/clientHeight/naturalWidth read happens inside rotationFor(),
+  // after this early return — the old fast-return key read all four on every
+  // element of every pass, interleaving layout reads with style writes and
+  // forcing a synchronous layout per rotated element.
   function applyTo(el, deg) {
     if (!deg) {
       if (el.dataset.sceneRotation) clearRotation(el);
       return;
     }
-    var key =
-      deg +
-      "|" + el.clientWidth + "x" + el.clientHeight +
-      "|" + (el.naturalWidth || el.videoWidth || 0) +
-      "x" + (el.naturalHeight || el.videoHeight || 0);
     if (
-      el.dataset.sceneRotationKey === key &&
+      el.dataset.sceneRotation === String(deg) &&
+      el.dataset.sceneRotationDirty !== "1" &&
       el.getAttribute("style") === el.dataset.sceneRotationStyle
     ) {
+      observeMedia(el);
       return;
     }
+    delete el.dataset.sceneRotationDirty;
     var spec = rotationFor(el, deg);
-    if (!spec) return;
+    if (!spec) {
+      // Not measurable yet (image/video still decoding): leave the dirty flag
+      // set so a later pass retries instead of trusting a stale fast return.
+      el.dataset.sceneRotationDirty = "1";
+      return;
+    }
 
     el.style.transformOrigin = spec.originX + "px " + spec.originY + "px";
     if (CAN_ROTATE_PROP) {
@@ -497,8 +615,8 @@
         "rotate(" + spec.deg + "deg) scale(" + spec.scale + ")";
     }
     el.dataset.sceneRotation = String(deg);
-    el.dataset.sceneRotationKey = key;
     el.dataset.sceneRotationStyle = el.getAttribute("style") || "";
+    observeMedia(el);
   }
 
   // ── Optional: baking the cover into the scene ──────────────────────
@@ -718,13 +836,27 @@
     return { sceneId: match[1], kind: match[2].toLowerCase() };
   }
 
+  // One listener per element, so a cover does not sit sideways until the next
+  // pass. The media's intrinsic size only arrives with load/loadedmetadata:
+  // mark the element dirty so applyTo recomputes its scale instead of trusting
+  // the fast return.
+  function bindMedia(el) {
+    if (boundMedia.has(el)) return;
+    boundMedia.add(el);
+    el.addEventListener(el.tagName === "VIDEO" ? "loadedmetadata" : "load", function () {
+      el.dataset.sceneRotationDirty = "1";
+      scheduleSync();
+    });
+  }
+
   // Rotate everything on the page that shows a scene: the hover preview clip
   // and the cover on every card, the cover in the detail header, and whatever
   // else renders scene media. This is what makes the library look consistent
   // without touching a single file on disk.
   //
-  // Runs on every sync pass (mutation, resize, navigation, 1s tick); each
-  // element bails out early when neither its box nor its angle changed.
+  // Runs on every sync pass (mutation, resize, navigation, player tick); each
+  // element bails out early on dataset comparisons alone when neither its
+  // angle, style, dirty flag nor box changed.
   function decorate() {
     var player = getPlayer();
     var nodes = document.querySelectorAll(MEDIA_SELECTOR);
@@ -736,13 +868,7 @@
       if (player && player.contains(el)) continue;
       var target = mediaTarget(el);
       if (!target) continue;
-      // The scale needs the intrinsic size, which arrives with the media. One
-      // listener per element, so a cover does not sit sideways until the next
-      // one-second tick.
-      if (!boundMedia.has(el)) {
-        boundMedia.add(el);
-        el.addEventListener(el.tagName === "VIDEO" ? "loadedmetadata" : "load", scheduleSync);
-      }
+      bindMedia(el);
       var record = recordFor(target.sceneId);
       if (!record) {
         (unknown || (unknown = [])).push(target.sceneId);
@@ -750,9 +876,19 @@
       }
       applyTo(el, cssAngleFor(record));
     }
-    if (!unknown || indexLoaded || indexRequest) return;
-    // Nothing indexed yet (first paint of a card grid): one bulk query, then
-    // the next pass has every angle it needs.
+    if (
+      !unknown ||
+      indexLoaded ||
+      indexUnavailable ||
+      indexRequest ||
+      Date.now() < indexRetryAt
+    ) {
+      return;
+    }
+    // Nothing indexed yet (first paint of a card grid): one paginated bulk
+    // query, then the next pass has every angle it needs. A failed query backs
+    // off (see preload) and eventually degrades to per-scene lookups in the
+    // player with cards left unrotated.
     preload();
   }
 
@@ -1157,6 +1293,7 @@
   }
 
   function unmount() {
+    stopTick();
     // The player is gone, so a pending click would never be committed by the
     // debounce timer running against a live scene — commit it now.
     flushSave();
@@ -1248,30 +1385,71 @@
   // dimensions, which is exactly what Stash scanned into the DB either way).
   // So the two mechanisms are mutually exclusive, and this is the switch that
   // retires the stored angles after the files have been rewritten.
-  function resetAll() {
-    return graphql(
-      "query ($filter: SceneFilterType) { findScenes(scene_filter: $filter, filter: { per_page: -1 }) { scenes { id } } }",
-      { filter: { custom_fields: [{ field: FIELD_KEY, modifier: "NOT_NULL" }] } }
-    )
-      .then(function (data) {
+  // Read every scene id that still carries a stored angle, page by page and in
+  // stable id order. All ids are collected before any mutation: clearing while
+  // paginating would shrink the result set under the cursor and skip rows.
+  function collectIndexedSceneIds() {
+    var ids = [];
+    var page = 1;
+
+    function step() {
+      return graphql(
+        "query ($filter: SceneFilterType, $page: Int!) { findScenes(scene_filter: $filter, filter: { page: $page, per_page: " +
+          INDEX_PAGE_SIZE +
+          ', sort: "id", direction: "ASC" }) { scenes { id } } }',
+        {
+          filter: { custom_fields: [{ field: FIELD_KEY, modifier: "NOT_NULL" }] },
+          page: page,
+        }
+      ).then(function (data) {
         var scenes = (data && data.findScenes && data.findScenes.scenes) || [];
-        var ids = scenes.map(function (scene) {
-          return scene.id;
+        scenes.forEach(function (scene) {
+          if (scene && scene.id !== undefined) ids.push(scene.id);
         });
+        if (scenes.length < INDEX_PAGE_SIZE) return ids;
+        page += 1;
+        if (page > INDEX_MAX_PAGES) {
+          throw new Error("bulk reset exceeded " + INDEX_MAX_PAGES + " pages");
+        }
+        return step();
+      });
+    }
+
+    return step();
+  }
+
+  function bulkClearRotation(ids) {
+    var CHUNK = 500;
+
+    function step(start) {
+      if (start >= ids.length) return Promise.resolve();
+      var chunk = ids.slice(start, start + CHUNK);
+      return graphql(
+        "mutation ($input: BulkSceneUpdateInput!) { bulkSceneUpdate(input: $input) { id } }",
+        {
+          input: {
+            ids: chunk,
+            custom_fields: { remove: [FIELD_KEY, COVER_FIELD_KEY] },
+          },
+        }
+      ).then(function () {
+        return step(start + CHUNK);
+      });
+    }
+
+    return step(0);
+  }
+
+  function resetAll() {
+    return collectIndexedSceneIds()
+      .then(function (ids) {
         if (!ids.length) return 0;
-        return graphql(
-          "mutation ($input: BulkSceneUpdateInput!) { bulkSceneUpdate(input: $input) { id } }",
-          {
-            input: {
-              ids: ids,
-              custom_fields: { remove: [FIELD_KEY, COVER_FIELD_KEY] },
-            },
-          }
-        ).then(function () {
+        return bulkClearRotation(ids).then(function () {
           cache = Object.create(null);
           inflight = Object.create(null);
           coverQueue = Object.create(null);
           indexLoaded = false;
+          resetIndexFailure();
           state.deg = 0;
           apply();
           decorate();
@@ -1300,7 +1478,10 @@
     boundVideo = video;
     // The transform needs the intrinsic size, which is only known once the
     // metadata is in; the safety-net tick would catch it, but this is instant.
-    video.addEventListener("loadedmetadata", apply);
+    video.addEventListener("loadedmetadata", function () {
+      video.dataset.sceneRotationDirty = "1";
+      apply();
+    });
 
     // Stash's Filters panel replaces the whole inline style attribute on every
     // slider move, which takes our `rotate`/`scale` with it. Re-applying from a
@@ -1318,15 +1499,33 @@
     }
   }
 
+  // The player-only safety-net timer: SPA transitions that fire neither
+  // popstate nor `stash:location` can swap the player element silently.
+  // Stopped whenever no player is mounted, so an idle card grid or channel
+  // page does not run decorate() (and style work) every second.
+  function startTick() {
+    if (tickTimer !== null) return;
+    tickTimer = window.setInterval(sync, TICK_MS);
+  }
+
+  function stopTick() {
+    if (tickTimer === null) return;
+    window.clearInterval(tickTimer);
+    tickTimer = null;
+  }
+
   function sync() {
     var player = getPlayer();
     if (!player) {
+      stopTick();
       unmount();
       // Card grids, walls and the detail header have no player but still show
-      // scene media, so the decoration pass runs either way.
+      // scene media, so the decoration pass runs either way — driven by real
+      // events/mutations, not by a timer.
       decorate();
       return;
     }
+    startTick();
     ensurePositioned(player);
     // Before anything else: if a stray canvas is parked in the player, every
     // Filters transform is going into it, and that has nothing to do with us.
@@ -1402,7 +1601,6 @@
   window.addEventListener("stash:location", scheduleSync);
   document.addEventListener("fullscreenchange", scheduleSync);
   window.addEventListener("resize", scheduleSync);
-  window.setInterval(sync, TICK_MS);
 
   // Safety net for a drag that ends outside the cluster without pointer
   // capture (released outside the window, or an engine without capture): the
@@ -1467,9 +1665,11 @@
       sync();
       return placement;
     },
-    // Reload the index of rotated scenes.
+    // Reload the index of rotated scenes (also clears an unavailable/backoff
+    // state so a manual retry is possible after the host was fixed).
     reload: function () {
       indexLoaded = false;
+      resetIndexFailure();
       cache = Object.create(null);
       return preload().then(function () {
         decorate();

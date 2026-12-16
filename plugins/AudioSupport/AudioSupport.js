@@ -67,6 +67,7 @@
   };
   const DEFAULT_OPACITY = 0.92;
   const DEFAULT_PANEL_POS = { top: 8, right: 8 };
+  const OVERLAY_ID = "audio-support-overlay";
 
   let state = {
     collapsed: false,
@@ -99,6 +100,14 @@
   let currentPlayer = null;
   let overlayRoot = null;
   let audioEl = null;
+  // One-shot focus hand-off for the next render: "chip" after the header's
+  // Collapse button folds the panel, "panel" after the collapsed chip expands
+  // it. Initial mount leaves this null so the overlay never steals page focus.
+  let pendingFocus = null;
+  // A real chip drag still lets the browser fire a click on pointerup.
+  // Swallow that one click so dragging the collapsed chip does not also
+  // expand it; keyboard activation (click detail 0) is never suppressed.
+  let suppressNextClick = false;
   // Cached scene + audio file from the last successful setupPanel, so the
   // collapsed→expand path can re-render without a fresh Apollo query
   // (fetchPolicy is "no-cache", so without this the expand would re-fetch).
@@ -904,6 +913,10 @@
     closeBtn.textContent = "\u00d7";
     closeBtn.addEventListener("click", function () {
       state.collapsed = true;
+      // The collapsed chip replaces the header: hand focus to the new chip
+      // after renderCollapsed builds it (an explicit user action inside the
+      // panel, unlike the initial collapsed mount which must not grab focus).
+      pendingFocus = "chip";
       saveNow();
       renderCollapsed(overlayRoot);
     });
@@ -1602,6 +1615,15 @@
     return { overlay: overlay, audio: audio, playBtn: playBtn, seek: seek, time: time, prevBtn: prevBtn, nextBtn: nextBtn, queueIndicator: queueIndicator };
   }
 
+  function focusElement(el) {
+    if (!el || typeof el.focus !== "function") return;
+    try {
+      el.focus({ preventScroll: true });
+    } catch (err) {
+      el.focus();
+    }
+  }
+
   function renderCollapsed(panel) {
     clearChildren(panel);
     panel.classList.add("audio-support-overlay--collapsed");
@@ -1612,14 +1634,30 @@
     panel.style.left = "auto";
     panel.style.bottom = "auto";
 
-    const chip = document.createElement("div");
+    // A real <button type="button">, not a div: Tab reaches it and Enter /
+    // Space activate it natively (click), which is what expands the panel.
+    // aria-expanded is false because the chip only exists while collapsed and
+    // aria-controls names the overlay root it expands.
+    const chip = document.createElement("button");
+    chip.type = "button";
     chip.className = "audio-support-overlay__chip";
     chip.dataset.dragThreshold = "true";
     chip.title = "Click to expand \u00b7 Drag to move";
     chip.textContent = "\u266a Audio";
+    chip.setAttribute("aria-expanded", "false");
+    chip.setAttribute("aria-controls", OVERLAY_ID);
+    chip.setAttribute("aria-label", "Audio panel. Expand panel. Drag to move.");
     chip.addEventListener("pointerdown", startPanelDrag);
-    chip.addEventListener("click", function () {
+    chip.addEventListener("click", function (e) {
+      // A real drag suppresses the click that follows pointerup; keyboard
+      // activation (detail === 0) is never suppressed and always expands.
+      if (suppressNextClick && e.detail !== 0) {
+        suppressNextClick = false;
+        return;
+      }
+      suppressNextClick = false;
       state.collapsed = false;
+      pendingFocus = "panel";
       saveNow();
       // Re-render from the cached scene/audio file (set during the last
       // setupPanel) to avoid a fresh Apollo query on every expand.
@@ -1628,9 +1666,15 @@
         renderExpanded(overlayRoot, cachedScene, cachedAudioFile);
       } else if (p) {
         setupPanel(p);
+      } else {
+        pendingFocus = null;
       }
     });
     panel.appendChild(chip);
+
+    const shouldFocusChip = pendingFocus === "chip";
+    pendingFocus = null;
+    if (shouldFocusChip) focusElement(chip);
   }
 
   function renderExpanded(panel, scene, audioFile) {
@@ -1651,6 +1695,20 @@
     updateQueueIndicator(built.queueIndicator);
     updatePrevNextButtons(built.prevBtn, built.nextBtn);
     installKeyboardListeners();
+
+    // Expanding from the chip lands focus on the first operable control —
+    // the play button when it is enabled — and on the overlay root
+    // (tabindex="-1") when nothing else can take it. The initial mount leaves
+    // pendingFocus null, so it never steals focus from the page.
+    const shouldFocusPanel = pendingFocus === "panel";
+    pendingFocus = null;
+    if (shouldFocusPanel) {
+      const target =
+        (built.playBtn && !built.playBtn.disabled ? built.playBtn : null) ||
+        panel.querySelector("button:not([disabled]), input:not([disabled])") ||
+        panel;
+      focusElement(target);
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -1664,9 +1722,39 @@
     return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || active.isContentEditable;
   }
 
+  // Controls, links and ARIA widgets keep their own key handling (Enter/Space
+  // activation, arrow keys in a slider, etc.). The overlay root is tabindex
+  // "-1" and deliberately not in this list: it is a focus fallback, not a
+  // control.
+  function isInteractiveTarget(el) {
+    if (!el || typeof el.closest !== "function") return false;
+    return !!el.closest(
+      'input,textarea,select,button,a[href],[contenteditable],[role="button"],[role="slider"],[role="link"]'
+    );
+  }
+
+  // Arrow keys belong to the overlay only while focus is on the overlay root
+  // itself or a non-interactive element inside it. Everywhere else they stay
+  // page scroll / video.js seek keys and must pass through untouched.
+  function overlayOwnsArrowKeys() {
+    const active = document.activeElement;
+    if (!active || !overlayRoot) return false;
+    if (active === overlayRoot) return true;
+    if (overlayRoot.contains(active)) return !isInteractiveTarget(active);
+    return false;
+  }
+
   function onKeyDown(e) {
+    // Let anything the page or a control already handled pass; modified keys
+    // are browser/system shortcuts, and auto-repeat must not machine-gun a
+    // toggle (holding Space). Editing fields and interactive targets keep
+    // their own keys.
+    if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;
     if (!audioEl || overlayRoot.classList.contains("audio-support-overlay--collapsed")) return;
-    if (isEditingText()) return;
+    if (isEditingText() || isInteractiveTarget(e.target)) return;
+    if (e.repeat) return;
+
+    const ownsArrows = overlayOwnsArrowKeys();
 
     switch (e.key) {
       case " ":
@@ -1679,22 +1767,26 @@
         }
         break;
       case "ArrowLeft":
+        if (!ownsArrows) return;
         e.preventDefault();
         if (isFinite(audioEl.duration) && audioEl.duration > 0) {
           audioEl.currentTime = Math.max(0, audioEl.currentTime - 5);
         }
         break;
       case "ArrowRight":
+        if (!ownsArrows) return;
         e.preventDefault();
         if (isFinite(audioEl.duration) && audioEl.duration > 0) {
           audioEl.currentTime = Math.min(audioEl.duration, audioEl.currentTime + 5);
         }
         break;
       case "ArrowUp":
+        if (!ownsArrows) return;
         e.preventDefault();
         audioEl.volume = clamp(audioEl.volume + 0.1, 0, 1);
         break;
       case "ArrowDown":
+        if (!ownsArrows) return;
         e.preventDefault();
         audioEl.volume = clamp(audioEl.volume - 0.1, 0, 1);
         break;
@@ -1786,8 +1878,16 @@
   // ---------------------------------------------------------------------------
 
   function startPanelDrag(e) {
-    if (e.target.closest("button") || e.target.closest("input")) return;
+    // Header/panel buttons and inputs keep their own press. The collapsed chip
+    // is a real <button> for keyboard access (Tab + Enter/Space expand it)
+    // but doubles as the drag handle, so it is exempt: every other button and
+    // input still refuses to start a drag.
+    const pressed = e.target.closest("button") || e.target.closest("input");
+    if (pressed && !pressed.classList.contains("audio-support-overlay__chip")) return;
     if (e.button !== undefined && e.button !== 0) return;
+    // A fresh press clears any suppression left over from a drag that ended
+    // outside the chip (where no click ever arrived to consume it).
+    suppressNextClick = false;
     e.preventDefault();
     const panel = document.querySelector(".audio-support-overlay");
     if (!panel) return;
@@ -1830,7 +1930,12 @@
       document.removeEventListener("pointermove", onMove);
       document.removeEventListener("pointerup", onEnd);
       document.removeEventListener("pointercancel", onEnd);
-      if (dragMoved) saveNow();
+      if (dragMoved) {
+        // The click the browser fires after a real drag must not expand the
+        // panel; the chip's click handler consumes this flag.
+        suppressNextClick = true;
+        saveNow();
+      }
     }
 
     document.addEventListener("pointermove", onMove);
@@ -1857,6 +1962,19 @@
       clearTimeout(volumeSaveTimeout);
       volumeSaveTimeout = null;
     }
+    // detachToDock() has already started the dock's own <audio> on the same
+    // stream before navigation tore this overlay down. Stop and unload the
+    // overlay's element here so the detached node cannot keep playing in
+    // parallel (echo / doubled volume); dockAudio is deliberately untouched.
+    if (audioEl) {
+      try {
+        audioEl.pause();
+      } catch (err) { /* ignore */ }
+      try {
+        audioEl.removeAttribute("src");
+        if (typeof audioEl.load === "function") audioEl.load();
+      } catch (err) { /* ignore */ }
+    }
     if (overlayRoot && overlayRoot.parentElement) {
       overlayRoot.parentElement.removeChild(overlayRoot);
     }
@@ -1864,6 +1982,8 @@
     audioEl = null;
     currentPlayer = null;
     lyricsContainer = null;
+    pendingFocus = null;
+    suppressNextClick = false;
   }
 
   async function setupPanel(playerEl) {
@@ -1915,6 +2035,11 @@
 
     overlayRoot = document.createElement("div");
     overlayRoot.className = "audio-support-overlay";
+    // Stable id for the collapsed chip's aria-controls, and a programmatic
+    // focus target (tabindex="-1") if no control in the expanded panel can
+    // take focus.
+    overlayRoot.id = OVERLAY_ID;
+    overlayRoot.tabIndex = -1;
     playerEl.appendChild(overlayRoot);
 
     if (state.collapsed) {

@@ -925,8 +925,19 @@ p.pre {
   border-radius: var(--ca-r-ctl);
 }
 
+/* Selected and focused items share the base rule. Hover is gated on its own,
+   below, because a pointer that never hovers would keep a tapped item wearing
+   the hover paint (see the top-of-file rules). The two must stay separate
+   rules: a selector list is read up to its `{`, so writing `…:focus, @media
+   (…) {` puts the at-rule in the prelude, invalidates the whole list and
+   leaves the hover rule ungated (it happened here, and tests/css-structure
+   now rejects that shape). */
 .vjs-menu li.vjs-selected,
-.vjs-menu li.vjs-selected:focus,
+.vjs-menu li.vjs-selected:focus {
+  background: var(--ca-arc-12);
+  color: var(--ca-tx-1);
+}
+
 @media (hover: hover) and (pointer: fine) {
   .vjs-menu li.vjs-selected:hover {
     background: var(--ca-arc-12);

@@ -108,7 +108,9 @@
         queuePendingSave = false;
         const next = latestQueuePatch;
         latestQueuePatch = null;
-        saveQueueConfig(next);
+        saveQueueConfig(next).catch(function (err) {
+          console.error("AudioSupport settings: retry queue save failed", err);
+        });
       }
     }
   }
@@ -194,19 +196,19 @@
         pendingSave = false;
         const next = latestPatch;
         latestPatch = null;
-        saveConfig(next);
+        saveConfig(next).catch(function (err) {
+          console.error("AudioSupport settings: retry save failed", err);
+        });
       }
     }
   }
 
   async function loadConfig() {
-    try {
-      const stored = (await storage.loadConfig()) || {};
-      return normalizeConfig(stored);
-    } catch (err) {
-      console.error("AudioSupport settings: load failed", err);
-      return normalizeConfig(null);
-    }
+    // Let a read failure propagate to the page's init catch (which shows the
+    // error state and Retry): silently returning defaults here would hide a
+    // failed Suite Data read and make the page look like a fresh install.
+    const stored = (await storage.loadConfig()) || {};
+    return normalizeConfig(stored);
   }
 
   // ---------------------------------------------------------------------------
@@ -420,11 +422,11 @@
   // ---------------------------------------------------------------------------
 
   function Loading() {
-    return h("div", { className: "audio-support-settings__loading" }, "Loading\u2026");
+    return h("div", { className: "audio-support-settings__loading", role: "status" }, "Loading\u2026");
   }
 
   function ErrorBox(props) {
-    return h("div", { className: "audio-support-settings__error" }, props.message);
+    return h("div", { className: "audio-support-settings__error", role: "alert" }, props.message);
   }
 
   function StatusBadge(props) {
@@ -1820,9 +1822,14 @@
     const [coverProgress, setCoverProgress] = useState(null);
     const [generateOptions, setGenerateOptions] = useState(DEFAULT_GENERATE_OPTIONS);
     const [sceneCounts, setSceneCounts] = useState(null);
+    // Bumped by Retry so the init effect runs the whole chain again. Initial
+    // mount uses 0; a failed init must be recoverable instead of leaving the
+    // page on Loading forever.
+    const [reloadToken, setReloadToken] = useState(0);
 
     useEffect(function () {
       let mounted = true;
+      setError(null);
       async function init() {
         try {
           const cfg = await loadConfig();
@@ -1853,7 +1860,16 @@
       }
       init();
       return function () { mounted = false; };
-    }, []);
+    }, [reloadToken]);
+
+    function retryInit() {
+      // Clear the old error and show Loading again; the token bump re-runs the
+      // effect, which performs the complete init (config, configuration,
+      // tag, scenes, counts) from scratch.
+      setError(null);
+      setLoading(true);
+      setReloadToken(function (token) { return token + 1; });
+    }
 
     const currentExtensions = (generalConfig && generalConfig.general && Array.isArray(generalConfig.general.videoExtensions))
       ? generalConfig.general.videoExtensions
@@ -2112,7 +2128,29 @@
       );
     }
 
-    if (loading || !config) {
+    if (loading) {
+      return h("div", { className: "audio-support-settings" }, h(Loading));
+    }
+
+    // A failed init must show its error and a way out. Checked after the
+    // loading branch but BEFORE `!config` can swallow it: a failure before the
+    // config loaded leaves `config` null, and `if (loading || !config)` here
+    // was exactly the permanent-Loading bug.
+    if (!config && error) {
+      return h(
+        "div",
+        { className: "audio-support-settings" },
+        h("h1", { className: "audio-support-settings__header" }, "Audio Support"),
+        h(ErrorBox, { message: error }),
+        h(
+          "button",
+          { type: "button", className: "audio-support-settings__retry", onClick: retryInit },
+          "Retry"
+        )
+      );
+    }
+
+    if (!config) {
       return h("div", { className: "audio-support-settings" }, h(Loading));
     }
 
@@ -2120,7 +2158,18 @@
       "div",
       { className: "audio-support-settings" },
       h("h1", { className: "audio-support-settings__header" }, "Audio Support"),
-      error ? h(ErrorBox, { message: error }) : null,
+      error
+        ? h(
+            "div",
+            { className: "audio-support-settings__error-row" },
+            h(ErrorBox, { message: error }),
+            h(
+              "button",
+              { type: "button", className: "audio-support-settings__retry", onClick: retryInit },
+              "Retry"
+            )
+          )
+        : null,
       message
         ? h(
             "div",
@@ -2297,7 +2346,9 @@
                 onChange: function (e) {
                   const next = { ...config, showNavEntry: e.target.checked };
                   setConfig(next);
-                  saveConfig({ showNavEntry: e.target.checked });
+                  saveConfig({ showNavEntry: e.target.checked }).catch(function (err) {
+                    console.error("AudioSupport settings: failed to save nav entry", err);
+                  });
                   updateNavEntryEnabled(e.target.checked);
                 },
               })

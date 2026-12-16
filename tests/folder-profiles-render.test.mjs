@@ -128,7 +128,7 @@ function createReact() {
 
 // --- the sandbox ---------------------------------------------------------
 
-function loadPlugin(initialConfig) {
+function loadPlugin(initialConfig, options = {}) {
   const react = createReact();
   const before = {};
   const reads = [];
@@ -146,6 +146,10 @@ function loadPlugin(initialConfig) {
   const csLib = {
     getConfiguration(pluginId, fallback) {
       reads.push(pluginId);
+      if (options.failReads > 0) {
+        options.failReads -= 1;
+        return Promise.reject(new Error("read failed"));
+      }
       return Promise.resolve(initialConfig === undefined ? fallback : initialConfig);
     },
     setConfiguration(pluginId, config) {
@@ -261,8 +265,8 @@ function buttonByText(tree, text) {
 }
 
 /** Mount the page and let its config load resolve. */
-async function mount(initialConfig) {
-  const plugin = loadPlugin(initialConfig);
+async function mount(initialConfig, options) {
+  const plugin = loadPlugin(initialConfig, options);
   let tree = null;
 
   const render = () => {
@@ -407,6 +411,34 @@ test("the live region is the message, not the bar with its buttons", async () =>
     (node) => node.type === "input" && node.props.type === "checkbox"
   ).find((node) => node.props["aria-label"] === "Enable this rule");
   assert.ok(ruleSwitch, "the rule switch carries an explicit aria-label");
+});
+
+test("a failed read shows an alert with Retry, never an editable default", async () => {
+  // FP-2: the read fails once. The page must not turn the fallback into an
+  // editable draft — Save would then write defaults over the stored rules.
+  const page = await mount(
+    { enabled: true, rules: [{ id: "saved", name: "keep", paths: ["x:/keep"], tags: ["Keep"], performers: [], studio: "" }] },
+    { failReads: 1 }
+  );
+
+  assert.equal(byClass(page.tree, "fp-heading").length, 0, "no rule sections while the read is failed");
+  const alert = findAll(page.tree, (node) => node.props.role === "alert")[0];
+  assert.ok(alert, "the failure is announced with role=alert");
+  assert.match(String(alert.props.children), /could not load/i);
+  assert.equal(page.writes.length, 0, "nothing is written");
+
+  const retry = buttonByText(page.tree, "Retry");
+  assert.ok(retry, "a real Retry button is rendered");
+  assert.equal(retry.type, "button");
+
+  retry.props.onClick();
+  await page.flush();
+
+  assert.equal(page.reads.length, 2, "Retry issues a second read");
+  const headings = byClass(page.tree, "fp-heading").map((node) => node.props.children);
+  assert.deepEqual(headings, ["Behaviour", "Detect from folder names", "Explicit rules", "Test a path"]);
+  assert.equal(findAll(page.tree, (node) => node.props.role === "alert").length, 0, "the error is cleared after Retry");
+  assert.equal(page.writes.length, 0, "a Retry alone writes nothing");
 });
 
 test("a missing csLib leaves the page readable instead of throwing", async () => {

@@ -1232,6 +1232,36 @@
   font-size: 1.05rem;
 }
 
+/* Programmatically focused container (tabindex=-1): no ring around the whole
+   decoy page; the visible Back button carries the keyboard focus style. */
+.mosaic-filter-panic:focus {
+  outline: none;
+}
+
+.mosaic-filter-panic__back {
+  margin-top: 1.6em;
+  padding: 0.35em 0;
+  background: none;
+  border: 0;
+  color: #3366cc;
+  font: inherit;
+  font-size: 0.95em;
+  line-height: 1.4;
+  text-align: left;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.mosaic-filter-panic__back:hover {
+  text-decoration: underline;
+}
+
+.mosaic-filter-panic__back:focus-visible {
+  outline: 2px solid #3366cc;
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+
 .mosaic-filter-panic-open {
   overflow: hidden;
 }

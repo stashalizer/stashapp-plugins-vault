@@ -885,6 +885,86 @@ test("the hook's detection and the shared detection agree", () => {
   }
 });
 
+// --- dirty config parity (FP-3 measured drift) ----------------------------
+
+test("dirty rules are cleaned identically on both sides before matching", () => {
+  const S = loadShared();
+  const hook = loadHook([["configuration", configResponse(config())]]);
+
+  // A hand-edited or imported config: non-object rows, whitespace around a
+  // path, string lists where arrays belong, missing fields, empty paths and a
+  // bare drive root. Shared sanitizes these; the hook's configFrom now has to
+  // produce the same shape, or the scan and the settings preview disagree.
+  const dirty = {
+    enabled: true,
+    detect: DETECT_OFF,
+    rules: [
+      null,
+      "not a rule",
+      {
+        id: "  ",
+        name: "  audio  ",
+        paths: " x:/!audio ",
+        tags: "BGM, Music",
+        performers: "DreamSky, erena, dreamsky",
+        studio: "  DreamSky  ",
+      },
+      {
+        id: 7,
+        paths: ["x:\\!audio\\bgm", " X:/!AUDIO/BGM/ "],
+        tags: ["BGM", "bgm", " ", "Music"],
+        performers: "  ",
+        studio: 42,
+      },
+      { id: "empty", paths: [], tags: ["Ignored"] },
+      { id: "no-path", tags: "BGM" },
+      { paths: "z:", tags: "Root" },
+    ],
+  };
+
+  const shared = S.sanitizeConfig(dirty);
+  const fromHook = hook.ctx.configFrom({ FolderProfiles: dirty });
+
+  // 4 valid rules survive: two string-path rules, the indexed fallback id and
+  // the drive-root rule. Non-objects and rules without paths are dropped.
+  assert.deepEqual(snap(fromHook.rules), snap(shared.rules), "the hook and Shared clean a dirty config identically");
+  assert.deepEqual(
+    snap(shared.rules.map((rule) => rule.id)),
+    ["rule-3", "7", "rule-7"],
+    "the fallback id uses the rule's original index (Shared maps, then filters)"
+  );
+  assert.deepEqual(snap(shared.rules[0].paths), ["x:/!audio"], "whitespace around a string path is trimmed");
+  assert.deepEqual(snap(shared.rules[0].tags), ["BGM", "Music"], "a string list is split on commas, never into characters");
+  assert.deepEqual(snap(shared.rules[0].performers), ["DreamSky", "erena"], "names dedupe case-insensitively, first spelling kept");
+  assert.equal(shared.rules[0].enabled, true, "a missing enabled flag defaults to true");
+  assert.deepEqual(snap(shared.rules[1].paths), ["x:/!audio/bgm"], "duplicate paths (case/slash variants) collapse");
+  assert.deepEqual(snap(shared.rules[2].paths), ["z:/"], "a bare drive root gets its slash");
+
+  // Both matchers agree on the cleaned rules, and the string-path rule with a
+  // dirty path value and string tags really matches the file.
+  const probes = [" x:/!audio/a.mp3 ", "x:/!audio/bgm/a.mp3", "x:/foo/a.mp3", "z:/anything/a.mp3", "y:/elsewhere/a.mp3"];
+  for (const probe of probes) {
+    const sharedPlan = snap(S.planFor(shared.rules, probe));
+    const hookPlan = snap(hook.ctx.planFor(fromHook.rules, probe));
+    assert.deepEqual(hookPlan, sharedPlan, "matchers disagree on " + JSON.stringify(probe));
+    assert.equal(
+      hook.ctx.normalizePath(probe),
+      S.normalizePath(probe),
+      "normalizePath disagrees on " + JSON.stringify(probe)
+    );
+  }
+
+  const plan = snap(S.planFor(shared.rules, " x:/!audio/a.mp3 "));
+  assert.deepEqual(plan.matched, ["rule-3"], "the trimmed string path matches, and the leading/trailing probe spaces are ignored");
+  assert.deepEqual(plan.tags, ["BGM", "Music"]);
+  assert.deepEqual(plan.performers, ["DreamSky", "erena"]);
+  assert.equal(plan.studio, "DreamSky");
+  assert.deepEqual(snap(S.planFor(shared.rules, "x:/!audio/bgm/a.mp3")).matched, ["7", "rule-3"], "the deeper rule wins first");
+
+  assert.equal(hook.ctx.matchRules(fromHook.rules, "x:/!audio/a.mp3").length, 1, "the hook matches the string-path rule");
+  assert.equal(hook.ctx.matchRules(fromHook.rules, "x:/!audio/a.mp3")[0].rule.id, "rule-3");
+});
+
 // --- the manifest --------------------------------------------------------
 
 test("the manifest declares the hooks, tasks and dependency it needs", () => {

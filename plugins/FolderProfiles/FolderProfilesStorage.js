@@ -34,6 +34,10 @@
   var listeners = [];
   var loading = null;
   var mode = "browser"; // "browser" | "server"
+  // True from a failed read until a read or a write succeeds. `save()` refuses
+  // to write while it is set: a page that could not read the stored rules must
+  // not replace them with the defaults it fell back to.
+  var readFailed = false;
 
   function hasCsLib() {
     return !!(
@@ -95,13 +99,20 @@
     return mode;
   }
 
-  /** Read once. Safe to call from every surface: the promise is memoized. */
+  /**
+   * Read once. Safe to call from every surface: a successful promise is
+   * memoized, but a failure is not — it clears `loading` and rejects, so the
+   * caller sees the error and a Retry really reads again. Returning the
+   * defaults here would make "read failed" indistinguishable from "no rules
+   * yet", and a subsequent Save would overwrite the server's rules (FP-2).
+   */
   function load() {
     if (loading) return loading;
 
     if (!hasCsLib()) {
       mode = "browser";
-      return Promise.resolve(get());
+      readFailed = true;
+      return Promise.reject(new Error("CommunityScriptsUILibrary is not installed"));
     }
 
     loading = Promise.resolve()
@@ -112,12 +123,15 @@
         mode = "server";
         adopt(stored);
         notify();
+        readFailed = false;
         return get();
       })
       .catch(function (err) {
         console.error("Folder Profiles: could not read the plugin config", err);
         mode = "browser";
-        return get();
+        loading = null;
+        readFailed = true;
+        throw err;
       });
 
     return loading;
@@ -135,22 +149,40 @@
       return Promise.resolve({ ok: false, mode: mode, error: new Error("CommunityScriptsUILibrary is not installed") });
     }
 
-    adopt(config);
-    notify();
+    // A failed read has to be recovered from before anything is written: the
+    // snapshot below would otherwise be built from defaults and replace the
+    // server's rules. Saving without ever calling load() still works.
+    if (readFailed) {
+      return Promise.resolve({
+        ok: false,
+        mode: mode,
+        error: new Error("The plugin configuration could not be read; reload before saving."),
+      });
+    }
+
+    // One snapshot per call: the write, the adopt on success and the clone sent
+    // to Stash are all this value. A failed write therefore changes nothing in
+    // memory, and a concurrent save can never observe a half-updated state.
+    var snapshot = S.sanitizeConfig(config);
 
     return Promise.resolve()
       .then(function () {
-        return window.csLib.setConfiguration(S.CONFIG_KEY, clone(current));
+        return window.csLib.setConfiguration(S.CONFIG_KEY, clone(snapshot));
       })
       .then(function () {
         mode = "server";
-        // The hook reads the config on its next scan, so the write is what
-        // matters — but the page also needs to know it is now the saved state.
+        // Only a successful write becomes the in-memory baseline. The hook
+        // reads the config on its next scan, so the write is what matters.
+        adopt(snapshot);
+        notify();
+        readFailed = false;
         loading = Promise.resolve(get());
         return { ok: true, mode: mode };
       })
       .catch(function (err) {
         console.error("Folder Profiles: could not save the plugin config", err);
+        // `current`/`loading` stay on the last saved value; a save failure is
+        // reported to the page, which keeps its dirty draft for a retry.
         return { ok: false, mode: mode, error: err };
       });
   }

@@ -72,9 +72,19 @@
 
   var PLUGIN_ROUTE = "/plugins/externalurlgroups";
 
+  // Stable row identity for React keys and focus hand-off. Never serialized:
+  // the config only holds domains/enabled/separate, and the dirty comparison
+  // goes through `entryOf`, which ignores the uid.
+  var rowUidSeq = 0;
+  function newRowUid() {
+    rowUidSeq += 1;
+    return "elg-row-" + rowUidSeq;
+  }
+
   function toDraft(config) {
     return config.domains.map(function (entry) {
       return {
+        uid: newRowUid(),
         domain: S.formatDomainList(entry.domains),
         enabled: entry.enabled,
         separate: entry.separate,
@@ -145,7 +155,7 @@
       if (entry && Array.isArray(entry.domains)) byKey[keyOf(entry)] = entry;
     });
 
-    var marks = [];
+    var marks = {};
     var order = [];
     var added = 0;
     var edited = 0;
@@ -155,19 +165,24 @@
       var entry = entryOf(row);
       var key = keyOf(entry);
       var match = byKey[key];
+      // Marks are keyed by the row's stable uid, never its position: a new or
+      // edited highlight must travel with the row when it is moved or when a
+      // neighbour is deleted. A row without a uid (pure callers/older inputs)
+      // falls back to its domain key, which is still position-independent.
+      var markKey = row && row.uid ? row.uid : key;
       if (!match) {
         added += 1;
-        marks.push("new");
+        marks[markKey] = "new";
         return;
       }
       seen[key] = true;
       order.push(key);
       if (!!match.enabled !== entry.enabled || !!match.separate !== entry.separate) {
         edited += 1;
-        marks.push("edited");
+        marks[markKey] = "edited";
         return;
       }
-      marks.push(null);
+      marks[markKey] = null;
     });
 
     var removed = saved.filter(function (entry) {
@@ -343,6 +358,20 @@
     var saving = savingPair[0];
     var setSaving = savingPair[1];
 
+    // True after a server write was refused, until the next successful save
+    // or a Discard. Keeps the save button labelled "Retry save" and leaves
+    // the draft dirty instead of pretending the draft is saved.
+    var saveFailedPair = useState(false);
+    var saveFailed = saveFailedPair[0];
+    var setSaveFailed = saveFailedPair[1];
+
+    // Spoken feedback for reorder/remove (the save bar appears only while
+    // dirty and its text is cleared when dirty flips, so the row actions need
+    // their own polite region).
+    var announcePair = useState("");
+    var announcement = announcePair[0];
+    var setAnnouncement = announcePair[1];
+
     var scanPair = useState({
       status: "idle", // "idle" | "scanning" | "done" | "error"
       error: null,
@@ -373,6 +402,10 @@
 
     var savedRef = useRef(serialize(toDraft(initialConfig)));
     var mountedRef = useRef(true);
+    // One-shot focus destination for the next committed render: { uid, action }
+    // where action is a data-row-action, or { action: "add-input" } when the
+    // list just emptied. Consumed by the focus effect below.
+    var pendingFocusRef = useRef(null);
 
     // Latest draft, for the scan callbacks: they outlive the render that started
     // them and must not answer "already configured" from a stale closure.
@@ -592,8 +625,9 @@
           return;
         }
 
+        var newUid = newRowUid();
         setDraft(function (rows) {
-          return rows.concat([{ domain: result.text, enabled: true, separate: true, error: null }]);
+          return rows.concat([{ uid: newUid, domain: result.text, enabled: true, separate: true, error: null }]);
         });
         setNewDomain("");
         setMessage(null);
@@ -602,22 +636,57 @@
     );
 
     var onMove = useCallback(function (index, delta) {
+      var rowsNow = draftRef.current;
+      var target = index + delta;
+      if (!rowsNow || !rowsNow[index] || target < 0 || target >= rowsNow.length) return;
+
+      var moved = rowsNow[index];
+      var label = primaryDomain(moved) || "row";
+      // The same direction button keeps focus unless the move landed on the
+      // list boundary, where that button becomes disabled: then the opposite
+      // direction on the same row takes focus (the effect falls back further
+      // if the row is alone).
+      var requested = delta < 0 ? "move-up" : "move-down";
+      var atBoundary = (delta < 0 && target === 0) || (delta > 0 && target === rowsNow.length - 1);
+      pendingFocusRef.current = {
+        uid: moved.uid,
+        action: atBoundary ? (delta < 0 ? "move-down" : "move-up") : requested,
+      };
+
       setDraft(function (rows) {
-        var target = index + delta;
-        if (target < 0 || target >= rows.length) return rows;
+        var t = index + delta;
+        if (t < 0 || t >= rows.length) return rows;
         var next = rows.slice();
-        var moved = next.splice(index, 1)[0];
-        next.splice(target, 0, moved);
+        var item = next.splice(index, 1)[0];
+        next.splice(t, 0, item);
         return next;
       });
+      setAnnouncement("Moved " + label + " to position " + (target + 1) + " of " + rowsNow.length + ".");
     }, []);
 
     var onRemove = useCallback(function (index) {
+      var rowsNow = draftRef.current;
+      if (!rowsNow || !rowsNow[index]) return;
+
+      var removed = rowsNow[index];
+      var label = primaryDomain(removed) || "row";
+      // Focus lands on the next row's remove button, or the previous row's
+      // when the last row went; an empty list hands it to the add-domain
+      // input. Focus must never fall to <body> and a repeated Enter must not
+      // delete a neighbour by accident.
+      var nextRow = rowsNow[index + 1] || null;
+      var previousRow = rowsNow[index - 1] || null;
+      var focusRow = nextRow || previousRow;
+      pendingFocusRef.current = focusRow
+        ? { uid: focusRow.uid, action: "remove" }
+        : { action: "add-input" };
+
       setDraft(function (rows) {
         return rows.filter(function (_row, i) {
           return i !== index;
         });
       });
+      setAnnouncement("Removed " + label + ".");
     }, []);
 
     var togglePick = useCallback(function (domain, value) {
@@ -651,6 +720,7 @@
 
         var rows = result.added.map(function (item) {
           return {
+            uid: newRowUid(),
             domain: S.formatDomainList(item.domains),
             enabled: item.enabled,
             separate: item.separate,
@@ -702,19 +772,29 @@
           .then(function (result) {
             if (!mountedRef.current) return;
             setMode(result.mode);
-            savedRef.current = serialize(toDraft(config));
-            savedHideRef.current = config.hideUrls === true;
-            setDraft(toDraft(config));
-            setHideUrls(config.hideUrls === true);
-            setMessage(
-              result.ok
-                ? { kind: "ok", text: "Saved.", where: "bar" }
-                : {
-                    kind: "error",
-                    text: "Saved in this browser only — Stash rejected the write. See the console.",
-                    where: "bar",
-                  }
-            );
+            if (result.ok) {
+              savedRef.current = serialize(toDraft(config));
+              savedHideRef.current = config.hideUrls === true;
+              setDraft(toDraft(config));
+              setHideUrls(config.hideUrls === true);
+              setSaveFailed(false);
+              setMessage({ kind: "ok", text: "Saved.", where: "bar" });
+              return;
+            }
+            // Stash refused the write (the browser copy was kept by Store).
+            // Nothing the page treats as saved may advance: savedRef,
+            // savedHideRef and the user's draft stay untouched so dirty stays
+            // true and the Save button stays enabled as "Retry save".
+            setSaveFailed(true);
+            var detail = result.error && result.error.message ? " (" + result.error.message + ")" : "";
+            setMessage({
+              kind: "error",
+              text:
+                "Stash rejected the write — this list is saved in this browser only, not on the server. Press Retry save to try again." +
+                detail,
+              where: "bar",
+              code: "write",
+            });
           })
           .finally(function () {
             if (mountedRef.current) setSaving(false);
@@ -733,6 +813,7 @@
           savedHideRef.current = config.hideUrls === true;
           setDraft(toDraft(config));
           setHideUrls(config.hideUrls === true);
+          setSaveFailed(false);
           setConfirming(false);
           setMessage({ kind: "info", text: "Configuration cleared.", where: "tail" });
         })
@@ -752,6 +833,7 @@
     var onDiscard = useCallback(function () {
       setDraft(toDraft({ domains: readSaved(savedRef.current) }));
       setHideUrls(savedHideRef.current);
+      setSaveFailed(false);
       setMessage(null);
     }, []);
 
@@ -845,6 +927,56 @@
       },
       [dirty]
     );
+
+    // Focus survives the reorder/removal that follows ↑/↓/✕. Rows are keyed by
+    // uid and the one-shot target is looked up in the committed DOM by
+    // data-row-uid — never by an array index that has already shifted.
+    useEffect(function () {
+      var pending = pendingFocusRef.current;
+      if (!pending) return undefined;
+      pendingFocusRef.current = null;
+      if (typeof document === "undefined" || typeof document.querySelectorAll !== "function") return undefined;
+
+      var target = null;
+      if (pending.action === "add-input") {
+        target = document.querySelector(".elg-set__add input");
+      } else if (pending.uid) {
+        var rowNodes = document.querySelectorAll(".elg-set__rows .elg-set__row[data-row-uid]");
+        for (var i = 0; i < rowNodes.length; i += 1) {
+          if (rowNodes[i].getAttribute("data-row-uid") !== pending.uid) continue;
+          var node = rowNodes[i];
+          var wanted = pending.action
+            ? node.querySelector('[data-row-action="' + pending.action + '"]')
+            : null;
+          if (wanted && !wanted.disabled) {
+            target = wanted;
+          } else {
+            // A move that landed on the list boundary disables the same
+            // direction button. Stay on the row: try the opposite direction,
+            // then remove, then the row's own domain field.
+            var fallbacks = ["move-up", "move-down", "remove"];
+            for (var j = 0; j < fallbacks.length; j += 1) {
+              var candidate = node.querySelector('[data-row-action="' + fallbacks[j] + '"]');
+              if (candidate && !candidate.disabled) {
+                target = candidate;
+                break;
+              }
+            }
+            if (!target) target = node.querySelector('[data-row-field="domain"]');
+          }
+          break;
+        }
+      }
+
+      if (target && typeof target.focus === "function") {
+        try {
+          target.focus({ preventScroll: true });
+        } catch (err) {
+          target.focus();
+        }
+      }
+      return undefined;
+    });
 
     var onRefreshIcon = useCallback(function (domain) {
       Icons.refresh(domain).then(function () {
@@ -982,11 +1114,14 @@
 
     var rows = draft.map(function (row, index) {
       var primary = primaryDomain(row);
-      var mark = diff.marks[index];
+      var mark = row.uid
+        ? diff.marks[row.uid]
+        : diff.marks[keyOf(entryOf(row))];
       return h(
         "li",
         {
-          key: index,
+          key: row.uid,
+          "data-row-uid": row.uid,
           className:
             "elg-set__row" +
             (mark ? " elg-set__row--" + mark : "") +
@@ -1002,6 +1137,7 @@
             value: row.domain,
             spellCheck: false,
             autoComplete: "off",
+            "data-row-field": "domain",
             "aria-label": "Domains",
             "aria-invalid": row.error ? "true" : "false",
             // The one hint that this field takes a list. It sits in the tooltip
@@ -1064,6 +1200,7 @@
             {
               type: "button",
               className: "btn btn-sm btn-secondary",
+              "data-row-action": "move-up",
               disabled: index === 0,
               title: "Move up",
               "aria-label": "Move " + (primary || "row") + " up",
@@ -1078,6 +1215,7 @@
             {
               type: "button",
               className: "btn btn-sm btn-secondary",
+              "data-row-action": "move-down",
               disabled: index === draft.length - 1,
               title: "Move down",
               "aria-label": "Move " + (primary || "row") + " down",
@@ -1092,6 +1230,7 @@
             {
               type: "button",
               className: "btn btn-sm btn-danger",
+              "data-row-action": "remove",
               title: "Remove",
               "aria-label": "Remove " + (primary || "row"),
               onClick: function () {
@@ -1429,7 +1568,7 @@
                   onClick: onSave,
                   disabled: saving || !dirty || hasRowError,
                 },
-                saving ? "Saving…" : "Save changes"
+                saving ? "Saving\u2026" : saveFailed ? "Retry save" : "Save changes"
               ),
               saveBarMessage
                 ? h(
@@ -1448,7 +1587,20 @@
                 : null
             )
           )
-        : null
+        : null,
+      // Polite live region for row reorder/remove results. The save bar's
+      // own label is cleared when dirty flips, so these announcements need a
+      // stable surface.
+      h(
+        "span",
+        {
+          className: "elg-set__sr",
+          role: "status",
+          "aria-live": "polite",
+          "aria-atomic": "true",
+        },
+        announcement
+      )
     );
   }
 

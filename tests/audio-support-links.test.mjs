@@ -219,7 +219,7 @@ test("the shared module stays pure: no DOM, no network, no plugin globals", () =
 test("the manifest loads the shared module first and ships the links surface", () => {
   const yml = read("AudioSupport.yml");
 
-  assert.match(yml, /^version: 0\.10\.0$/m);
+  assert.match(yml, /^version: 0\.10\.3$/m);
 
   const scripts = yml
     .split(/\r?\n/)

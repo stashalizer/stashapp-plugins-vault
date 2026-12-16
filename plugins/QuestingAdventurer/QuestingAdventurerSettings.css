@@ -480,3 +480,34 @@
     grid-column: 1 / -1;
   }
 }
+
+/* Load failure state: the editor is withheld until a read succeeds, so the
+   alert and Retry button are the whole page. */
+.questing-adventurer-settings__error {
+  margin: 0 0 1rem 0;
+  padding: 10px 12px;
+  border: 1px solid rgba(255, 157, 157, 0.45);
+  border-radius: 4px;
+  background: rgba(255, 90, 90, 0.16);
+  color: #ff9d9d;
+}
+
+.questing-adventurer-settings__error-retry {
+  padding: 6px 14px;
+  background: rgba(255, 255, 255, 0.15);
+  border: none;
+  border-radius: 3px;
+  color: #fff;
+  cursor: pointer;
+  font: inherit;
+  font-size: 13px;
+}
+
+.questing-adventurer-settings__error-retry:hover {
+  background: rgba(255, 255, 255, 0.25);
+}
+
+.questing-adventurer-settings__error-retry:focus-visible {
+  outline: 2px solid #93b8e0;
+  outline-offset: 2px;
+}

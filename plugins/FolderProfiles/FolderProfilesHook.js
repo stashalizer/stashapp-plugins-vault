@@ -61,6 +61,7 @@ function main() {
 
 function normalizePath(value) {
     var path = String(value === undefined || value === null ? "" : value)
+        .trim()
         .replace(/\\/g, "/")
         .replace(/\/{2,}/g, "/");
     while (path.length > 1 && path.charAt(path.length - 1) === "/") {
@@ -449,6 +450,104 @@ function idList(items) {
 // Config
 // ---------------------------------------------------------------------------
 
+// --- config cleanup (same rules as FolderProfilesShared.js) ----------------
+//
+// The hook reads the config straight from `configuration { plugins }` and the
+// settings page reads it through Shared's `sanitizeConfig`. A hand-edited or
+// imported config can hold `tags: "BGM, Music"` or `paths: "x:/!audio"` as
+// strings; without the same cleanup the hook would treat "BGM, Music" as a
+// list of characters and drop a string path, and the two surfaces would
+// disagree about what a rule matches (measured: phase3-engineering.md FP-3).
+// Keep this copy in step with Shared's `sanitizeRule` / `sanitizePathList`.
+
+function text(value) {
+    if (typeof value === "string") {
+        return value;
+    }
+    if (value === undefined || value === null) {
+        return "";
+    }
+    return String(value);
+}
+
+function parseList(value) {
+    var raw = Array.isArray(value) ? value : text(value).split(/[\n,]/);
+    var out = [];
+    var seen = {};
+    for (var i = 0; i < raw.length; i += 1) {
+        var item = text(raw[i]).trim();
+        if (!item) {
+            continue;
+        }
+        var key = item.toLowerCase();
+        if (seen[key]) {
+            continue;
+        }
+        seen[key] = true;
+        out.push(item);
+    }
+    return out;
+}
+
+function sanitizePath(value) {
+    var path = text(value).trim().replace(/\\/g, "/").replace(/\/{2,}/g, "/");
+    while (path.length > 1 && path.charAt(path.length - 1) === "/") {
+        path = path.slice(0, -1);
+    }
+    // Keep a drive root readable: `x:` alone reads like a typo, `x:/` does not.
+    if (/^[a-zA-Z]:$/.test(path)) {
+        path += "/";
+    }
+    return path;
+}
+
+function sanitizePathList(value) {
+    var raw = Array.isArray(value) ? value : text(value).split(/[\n,]/);
+    var out = [];
+    var seen = {};
+    for (var i = 0; i < raw.length; i += 1) {
+        var path = sanitizePath(raw[i]);
+        var key = normalizePath(path);
+        if (!key || seen[key]) {
+            continue;
+        }
+        seen[key] = true;
+        out.push(path);
+    }
+    return out;
+}
+
+function sanitizeRules(rawRules) {
+    var rules = [];
+    if (!Array.isArray(rawRules)) {
+        return rules;
+    }
+    for (var i = 0; i < rawRules.length; i += 1) {
+        var raw = rawRules[i];
+        if (!raw || typeof raw !== "object") {
+            continue;
+        }
+        var paths = sanitizePathList(raw.paths);
+        // A rule without a path can never match; keeping it would only make the
+        // hook look like it did something.
+        if (paths.length === 0) {
+            continue;
+        }
+        // The fallback id uses the rule's original index, exactly as Shared's
+        // sanitizeConfig maps before filtering, so both sides number alike.
+        rules.push({
+            id: text(raw.id).trim() || "rule-" + (i + 1),
+            name: text(raw.name).trim(),
+            enabled: raw.enabled === undefined ? true : !!raw.enabled,
+            paths: paths,
+            tags: parseList(raw.tags),
+            performers: parseList(raw.performers),
+            studio: text(raw.studio).trim(),
+        });
+    }
+    return rules;
+}
+
 /** One config parser, used by the standalone read and by the hook's combined query. */
 function configFrom(plugins) {
     var raw = (plugins || {})[CONFIG_KEY];
@@ -456,8 +555,9 @@ function configFrom(plugins) {
         return null;
     }
 
-    // Written by the settings page, so the shape is already right; the guards
-    // here are for a hand-edited config, not for a second validator.
+    // Written by the settings page, so the shape is already right; the cleanup
+    // here is for a hand-edited config, and matches Shared's sanitizeConfig so
+    // the settings page preview and the scan hook agree on what a rule means.
     var detect = raw.detect && typeof raw.detect === "object" ? raw.detect : {};
 
     return {
@@ -473,7 +573,7 @@ function configFrom(plugins) {
             studios: detect.studios === undefined ? true : !!detect.studios,
             filename: !!detect.filename,
         },
-        rules: raw.rules || [],
+        rules: sanitizeRules(raw.rules),
     };
 }
 

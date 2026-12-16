@@ -42,14 +42,41 @@
   container-type: normal;
 }
 
+/* The expanded overlay root is only focused programmatically when no
+   control inside can take focus (tabindex="-1"); a ring around the whole
+   full-screen overlay would read as a selection box. */
+.audio-support-overlay:focus {
+  outline: none;
+}
+
 .audio-support-overlay__chip {
+  /* A real <button type="button"> so Tab reaches the collapsed chip and
+     Enter/Space expand the panel; the browser button chrome is cleared so
+     the chip keeps the inline "♪ Audio" look and the collapsed overlay's own
+     4px/8px padding. `move` signals the drag handle, and touch-action: none
+     lets pointer events drive the drag without the browser panning. */
+  appearance: none;
+  -webkit-appearance: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  letter-spacing: 0.2px;
+  line-height: 1.4;
+  text-align: left;
   cursor: move;
   white-space: nowrap;
   user-select: none;
   display: inline-block;
-  font-weight: 600;
-  letter-spacing: 0.2px;
   touch-action: none;
+}
+
+.audio-support-overlay__chip:focus-visible {
+  outline: 2px solid var(--ca-arc, #6ee7ff);
+  outline-offset: 2px;
 }
 
 .audio-support-overlay__panel {

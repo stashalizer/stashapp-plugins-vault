@@ -43,7 +43,10 @@ import assert from "node:assert/strict";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const plugins = path.join(here, "..", "plugins");
-const read = (...parts) => readFileSync(path.join(plugins, ...parts), "utf8");
+// Normalize CRLF so the text assertions below do not depend on how the
+// checkout was made (core.autocrlf=true on Windows). `.gitattributes` asks
+// for LF, but a stale clone still has CRLF until it is re-checked out.
+const read = (...parts) => readFileSync(path.join(plugins, ...parts), "utf8").replace(/\r\n?/g, "\n");
 const strip = (css) => css.replace(/\/\*[\s\S]*?\*\//g, "");
 
 const PLUGIN = "CarbonArc";
@@ -562,7 +565,7 @@ test("a select keeps its caret whatever classes it carries", () => {
   // is a `background:` shorthand too — so a select that carries any class loses
   // the glyph and reads as a text box. That is how the duplicate checker's
   // "Search Accuracy" and "Maximum Duration" shipped arrowless on 2026-11-29.
-  const base = theme.match(/\nselect:not\(\[multiple\]\),\n\.custom-select \{([^}]*)\}/);
+  const base = theme.match(/\r?\nselect:not\(\[multiple\]\),\r?\n\.custom-select \{([^}]*)\}/);
   assert.ok(base, "the caret rule exists");
   assert.match(base[1], /background: var\(--ca-sunken\) var\(--ca-caret\) no-repeat right 8px center \/ 12px 12px/, "the theme draws, sizes and places the glyph rather than inheriting Stash's right 2px");
   assert.match(base[1], /padding-right: 26px/, "the value stops short of the glyph");
@@ -603,7 +606,7 @@ test("a select keeps its caret whatever classes it carries", () => {
 
   // A list box is not a dropdown: Stash's global rule paints a caret on
   // `[multiple]` too, and one over a scrollable list reads as broken.
-  assert.match(theme, /select\[multiple\],\nselect\[size\]:not\(\[size="1"\]\) \{\s*background-image: none;/, "a list box gets no caret");
+  assert.match(theme, /select\[multiple\],\r?\nselect\[size\]:not\(\[size="1"\]\) \{\s*background-image: none;/, "a list box gets no caret");
 });
 
 test("the nav keeps its labels reachable when they cannot fit", () => {
@@ -648,7 +651,18 @@ test("hover-only rules stay behind a hover-capable pointer", () => {
 
   assert.ok((css.match(new RegExp(gate.replace(/[()]/g, "\\$&"), "g")) || []).length >= 15, "the gate is applied");
 
-  for (const selector of [".grid-card.card:hover", ".filter-item:hover", ".tag-item:hover", ".nav-link:hover", "select:not([multiple]):hover"]) {
+  // The menu's selected/focused rule is deliberately outside the gate (a tap
+  // must stay visible), while its hover rule must stay inside it: a hover
+  // rule left ungated sticks on a touch screen. tests/css-structure.test.mjs
+  // covers the other half — that the two are separate rules at all.
+  for (const selector of [
+    ".grid-card.card:hover",
+    ".filter-item:hover",
+    ".tag-item:hover",
+    ".nav-link:hover",
+    "select:not([multiple]):hover",
+    ".vjs-menu li.vjs-selected:hover",
+  ]) {
     const at = css.indexOf(selector);
     assert.ok(at !== -1, selector + " still exists");
     const opened = css.lastIndexOf(gate, at);

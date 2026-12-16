@@ -93,20 +93,40 @@
     const [loaded, setLoaded] = useState(false);
     const [dirty, setDirty] = useState(false);
     const [saveError, setSaveError] = useState(null);
+    // Loading a read failure as an editable default would let one Save replace
+    // the stored default layer, so a failed read is its own error state with a
+    // Retry button; the form renders only after a successful load.
+    const [loadError, setLoadError] = useState(null);
+    const [reloadToken, setReloadToken] = useState(0);
 
     useEffect(function () {
       let cancelled = false;
       (async function () {
         try {
           const stored = await storage.loadConfig();
-          if (!cancelled) setConfig(normalizeConfig(stored));
+          if (cancelled) return;
+          setConfig(normalizeConfig(stored));
+          setLoaded(true);
+          setLoadError(null);
         } catch (err) {
+          if (cancelled) return;
           console.error("MosaicFilter settings: failed to read configuration", err);
+          setLoadError(String((err && err.message) || err));
+          // Deliberately not setLoaded(true): the editor stays unmounted so a
+          // Save cannot overwrite the stored config with defaults.
+          setLoaded(false);
         }
-        if (!cancelled) setLoaded(true);
       })();
       return function () { cancelled = true; };
-    }, []);
+    }, [reloadToken]);
+
+    function retryLoad() {
+      // Clear the old error so the page shows Loading, then re-run the load
+      // effect (storage.loadConfig is safe to call again).
+      setLoadError(null);
+      setLoaded(false);
+      setReloadToken(function (token) { return token + 1; });
+    }
 
     const layer = targetLayer(config, target);
     const filter = selectedFilter(layer);
@@ -181,7 +201,20 @@
       }
     }
 
-    if (!loaded) {
+    if (!loaded || loadError) {
+      if (loadError) {
+        return h("div", { className: "mosaic-filter-settings", "data-mosaic-filter-ui": "true" },
+          h("h1", null, "Mosaic Filter"),
+          h("p", { className: "mosaic-filter-settings__error", role: "alert" },
+            "Couldn't load mosaic filter settings: " + loadError
+          ),
+          h("button", {
+            type: "button",
+            className: "mosaic-filter-settings__button mosaic-filter-settings__button--primary",
+            onClick: retryLoad,
+          }, "Retry")
+        );
+      }
       return h("div", { className: "mosaic-filter-settings", "data-mosaic-filter-ui": "true" },
         h("p", { className: "mosaic-filter-settings__loading" }, "Loading…")
       );

@@ -220,6 +220,42 @@
   margin-bottom: 12px;
 }
 
+/* Error + Retry stack: a failed init shows the message and a real button, so
+   the row is a column and the message keeps its own box without a bottom
+   margin doubling the gap. */
+.audio-support-settings__error-row {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.audio-support-settings__error-row .audio-support-settings__error {
+  margin-bottom: 0;
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.audio-support-settings__retry {
+  padding: 6px 14px;
+  background: rgba(70, 130, 220, 0.35);
+  border: 1px solid rgba(70, 130, 220, 0.7);
+  border-radius: 4px;
+  color: #fff;
+  cursor: pointer;
+  font-size: 13px;
+}
+
+.audio-support-settings__retry:hover {
+  background: rgba(70, 130, 220, 0.55);
+}
+
+.audio-support-settings__retry:focus-visible {
+  outline: 2px solid var(--ca-arc, #6ee7ff);
+  outline-offset: 2px;
+}
+
 .audio-support-settings__message {
   display: flex;
   align-items: center;

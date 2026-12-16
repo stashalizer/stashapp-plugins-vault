@@ -1,0 +1,20 @@
+# Check every text file out with LF and store it normalized, so the bytes a
+# test reads are the same on Windows and Linux. Without this, a Windows
+# checkout with core.autocrlf=true handed CRLF to the suites and a `\n` regex
+# failed on one machine only (see tests/carbon-arc.test.mjs and AGENTS.md).
+* text=auto eol=lf
+
+# Fonts are the only binary assets in the repository: never convert their
+# bytes or diff them as text.
+*.woff2 binary
+*.woff binary
+*.ttf binary
+*.otf binary
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.webp binary
+*.ico binary
+*.zip binary
+*.pdf binary

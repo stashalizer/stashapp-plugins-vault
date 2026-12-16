@@ -40,6 +40,12 @@
   const PLUGIN_ROUTE = "/plugins/questingadventurer";
   const DEAL_CS_KEY = "QuestingAdventurerDeal";
   const DEAL_TTL_MS = 10 * 60 * 1000;
+  // Mirrors the overlay's opacity bounds (QuestingAdventurer.js). This page
+  // owns triggers, not opacity, but it carries the value through every save:
+  // it must not write the old 0.6 default back into a config the overlay has
+  // already lifted to its 0.68 legibility floor.
+  const MIN_OPACITY = 0.68;
+  const DEFAULT_OPACITY = 0.72;
 
   function makeDealCode() {
     const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -172,7 +178,7 @@
         const migrated = {
           moves: moves,
           triggers: triggers,
-          opacity: typeof legacy.opacity === "number" ? legacy.opacity : 0.6,
+          opacity: typeof legacy.opacity === "number" ? legacy.opacity : DEFAULT_OPACITY,
           panelPos:
             legacy.panelPos && typeof legacy.panelPos.top === "number" && typeof legacy.panelPos.right === "number"
               ? { top: legacy.panelPos.top, right: legacy.panelPos.right }
@@ -232,8 +238,8 @@
         collapsed: typeof stored.collapsed === "boolean" ? stored.collapsed : true,
         opacity:
           typeof stored.opacity === "number" && !Number.isNaN(stored.opacity)
-            ? Math.min(1, Math.max(0, stored.opacity))
-            : 0.6,
+            ? Math.min(1, Math.max(MIN_OPACITY, stored.opacity))
+            : DEFAULT_OPACITY,
         panelPos:
           stored.panelPos &&
           typeof stored.panelPos.top === "number" &&
@@ -296,6 +302,11 @@
     const [tagAddSeq, setTagAddSeq] = useState(0);
     const [tagPickerEpoch, setTagPickerEpoch] = useState(0);
     const [loading, setLoading] = useState(true);
+    // A failed read is its own state, not an empty trigger/move list: showing
+    // an empty editor on failure invites re-entering data that overwrites the
+    // stored config. Retry re-runs the mount effect through this token.
+    const [loadError, setLoadError] = useState(null);
+    const [reloadToken, setReloadToken] = useState(0);
     const [deal, setDeal] = useState(null);
     const [partnerMode, setPartnerMode] = useState(false);
     const [dealMessage, setDealMessage] = useState("");
@@ -319,6 +330,7 @@
 
     useEffect(function () {
       let mounted = true;
+      setLoadError(null);
 
       function finish(movesArr, triggersArr, bindingsArr) {
         if (!mounted) return;
@@ -329,6 +341,7 @@
         // writes it back, so it must already hold the loaded rows.
         latestTagBindings = bindings;
         setTagBindings(bindings);
+        setLoadError(null);
         setLoading(false);
       }
 
@@ -378,14 +391,24 @@
           }
         } catch (err) {
           console.error("QuestingAdventurer settings: load failed:", err);
-          finish([], [], []);
+          if (!mounted) return;
+          // Do NOT finish([], [], []): empty state would look like a clean
+          // install and the next save would replace the stored config.
+          setLoadError(String((err && err.message) || err));
+          setLoading(false);
         }
       })();
 
       return function () {
         mounted = false;
       };
-    }, []);
+    }, [reloadToken]);
+
+    function retryLoad() {
+      setLoadError(null);
+      setLoading(true);
+      setReloadToken(function (token) { return token + 1; });
+    }
 
     useEffect(function () {
       if (editingId && inputRef.current) {
@@ -691,13 +714,13 @@
     }
 
     async function saveHardware() {
-      const stored = (await storage.loadConfig()) || {};
-      const payload = Object.assign({}, stored, {
-        moves: latestMoves || moves,
-        triggers: latestTriggers || triggers,
-        hardware: hardware,
-      });
       try {
+        const stored = (await storage.loadConfig()) || {};
+        const payload = Object.assign({}, stored, {
+          moves: latestMoves || moves,
+          triggers: latestTriggers || triggers,
+          hardware: hardware,
+        });
         await storage.saveConfig(payload, function (latest) {
           return Object.assign({}, latest || {}, {
             moves: latestMoves || moves,
@@ -1670,7 +1693,21 @@
     if (loading) {
       return h("div", { className: "questing-adventurer-settings" },
         h("h2", { className: "questing-adventurer-settings__header" }, "Questing Adventurer"),
-        h("div", null, "Loading...")
+        h("div", { role: "status" }, "Loading...")
+      );
+    }
+
+    if (loadError) {
+      return h("div", { className: "questing-adventurer-settings" },
+        h("h2", { className: "questing-adventurer-settings__header" }, "Questing Adventurer"),
+        h("p", { className: "questing-adventurer-settings__error", role: "alert" },
+          "Couldn't load triggers: " + loadError
+        ),
+        h("button", {
+          type: "button",
+          className: "questing-adventurer-settings__error-retry",
+          onClick: retryLoad,
+        }, "Retry")
       );
     }
 

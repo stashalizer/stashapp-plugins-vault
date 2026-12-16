@@ -519,6 +519,21 @@
     var draft = draftPair[0];
     var setDraft = draftPair[1];
 
+    // FP-2: a failed read must not look like "no rules yet". On failure this
+    // carries the message while config/draft/savedRef stay untouched, so the
+    // page shows an error with Retry instead of an editable default that a
+    // Save would write over the server's rules.
+    var loadErrorPair = useState(null);
+    var loadError = loadErrorPair[0];
+    var setLoadError = loadErrorPair[1];
+
+    // Retry bumps this token so the load effect runs again. A token (not a
+    // method call) because Store.load() memoizes a successful promise and
+    // clears a failed one, so the effect is the single place that reads.
+    var reloadPair = useState(0);
+    var reloadToken = reloadPair[0];
+    var setReloadToken = reloadPair[1];
+
     var savedRef = useRef(null);
     var barRef = useRef(null);
     var probePair = useState("");
@@ -550,21 +565,36 @@
           setConfig(loaded);
           setDraft(next);
           savedRef.current = next;
+          setLoadError(null);
         })
         .catch(function (err) {
+          if (!alive) return;
           console.error("Folder Profiles: could not load the config", err);
+          // Deliberately no setConfig / setDraft / savedRef here: an editable
+          // default would let Save replace the server's rules with it.
+          setLoadError((err && err.message) || "The plugin configuration could not be read.");
         });
       return function () {
         alive = false;
       };
-    }, []);
+    }, [reloadToken]);
+
+    var retryLoad = function () {
+      // Clear the old error so the page returns to its Loading state, then
+      // bump the token to run the load effect again (a failed read is not
+      // memoized, so this is a real second read).
+      setLoadError(null);
+      setReloadToken(function (token) {
+        return token + 1;
+      });
+    };
 
     var errors = draft ? S.validateConfig(fromDraft(draft)) : {};
     var errorCount = Object.keys(errors).length;
     var dirty = !!draft && !!savedRef.current && !sameDraft(draft, savedRef.current);
 
     var save = function () {
-      if (!draft || errorCount > 0) return;
+      if (!draft || loadError || errorCount > 0) return;
       setSaving(true);
       setMessage(null);
 
@@ -682,7 +712,22 @@
         "div",
         { className: "fp-page" },
         h("header", { className: "fp-head" }, h("h1", { className: "fp-title" }, "Folder Profiles")),
-        h("p", { className: "fp-hint" }, "Loading the rules\u2026")
+        loadError
+          ? h(
+              "div",
+              { className: "fp-load-error" },
+              h(
+                "p",
+                { className: "fp-error", role: "alert" },
+                "Could not load the folder profiles: " + loadError
+              ),
+              h(
+                "button",
+                { type: "button", className: "fp-btn fp-btn--add", onClick: retryLoad },
+                "Retry"
+              )
+            )
+          : h("p", { className: "fp-hint" }, "Loading the rules\u2026")
       );
     }
 
@@ -882,7 +927,7 @@
                     type: "button",
                     className: "fp-btn fp-btn--primary",
                     onClick: save,
-                    disabled: saving || errorCount > 0 || !dirty,
+                    disabled: saving || !!loadError || errorCount > 0 || !dirty,
                   },
                   saving ? "Saving\u2026" : "Save"
                 )
