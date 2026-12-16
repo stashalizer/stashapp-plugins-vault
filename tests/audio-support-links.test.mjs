@@ -22,7 +22,8 @@ import assert from "node:assert/strict";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const pluginDir = path.join(here, "..", "plugins", "AudioSupport");
 const sharedPath = path.join(pluginDir, "AudioSupportShared.js");
-const read = (name) => readFileSync(path.join(pluginDir, name), "utf8");
+// Normalized so a Windows checkout with CRLF reads the same text (see .gitattributes).
+const read = (name) => readFileSync(path.join(pluginDir, name), "utf8").replace(/\r\n?/g, "\n");
 
 function loadShared() {
   const sandbox = { window: {} };
@@ -219,7 +220,7 @@ test("the shared module stays pure: no DOM, no network, no plugin globals", () =
 test("the manifest loads the shared module first and ships the links surface", () => {
   const yml = read("AudioSupport.yml");
 
-  assert.match(yml, /^version: 0\.10\.3$/m);
+  assert.match(yml, /^version: 0\.10\.5$/m);
 
   const scripts = yml
     .split(/\r?\n/)
@@ -310,4 +311,231 @@ test("the cleanup task is dispatched and stays ES5.1", () => {
   ]) {
     assert.equal(pattern.test(hook), false, "hook must not use " + label);
   }
+});
+
+// --- Soundtrack tab (AS-8) --------------------------------------------------
+//
+// The tab is a React component over an Apollo client, so these read the source
+// for the shape of the paths the browser takes. What is asserted is the
+// contract the audit asked for: an error is never shown with the empty
+// sentence, a link is never removed by one click, the lists say how many rows
+// they are showing and can ask for more, and focus lands on something.
+
+const LINKS = read("AudioSupportLinks.js");
+const LINKS_CSS = read("AudioSupportLinks.css");
+
+function branch(source, startNeedle, endNeedle) {
+  const start = source.indexOf(startNeedle);
+  assert.ok(start !== -1, startNeedle + " exists");
+  const end = source.indexOf(endNeedle, start);
+  assert.ok(end !== -1, endNeedle + " follows " + startNeedle);
+  return source.slice(start, end);
+}
+
+test("a failed load is an alert with Retry, and never the empty sentence", () => {
+  const loadBranch = branch(LINKS, "loadError\n          ? h(", ": loading && !rows.length");
+
+  assert.match(loadBranch, /Alert,\s*\{ variant: "danger", role: "alert", className: "audio-support-links__alert" \}/, "the failure is an alert");
+  assert.match(loadBranch, /onClick: function \(\) \{ load\(\); \}/, "and Retry reads again");
+  assert.match(loadBranch, /"Retry"/);
+  assert.ok(
+    !loadBranch.includes("audio-support-links__empty"),
+    "a load that failed must not also claim there is no soundtrack linked"
+  );
+
+  // The empty paragraph is the last resort of the same chain, so it can only
+  // be reached when the error and the loading branches did not match.
+  const emptyAt = LINKS.indexOf('h("p", { className: "audio-support-links__empty" }, emptyText)');
+  const errorAt = LINKS.indexOf("loadError\n          ? h(");
+  assert.ok(emptyAt > errorAt, "the empty sentence sits behind the error branch");
+  assert.match(LINKS, /\n\s+: h\("p", \{ className: "audio-support-links__empty" \}, emptyText\)\n/, "and is the final else of that chain");
+});
+
+test("a failed write keeps the list on screen and can be retried with the same input", () => {
+  // One `error` state for both a failed load and a failed write used to wipe
+  // the list: the rows are still true when a write fails, so they stay.
+  assert.match(LINKS, /var s2b = useState\(null\);\s*var writeError = s2b\[0\];/, "a write failure has its own state");
+  assert.match(LINKS, /pendingWrite\.current = \{ input: input, done: done, focusAfter: focusAfter \};/);
+
+  const failPath = branch(LINKS, '.catch(function (err) {\n          console.error("AudioSupport links: write failed", err);', ".then(function () {");
+  assert.match(failPath, /setWriteError\("Could not save the change; the link is unchanged\."\);/, "the message says nothing was written");
+  assert.ok(!failPath.includes("setLoadError"), "a failed write does not replace the list");
+
+  const retry = branch(LINKS, "function retryWrite() {", "function handleLink(");
+  assert.match(retry, /applyWrite\(last\.input, last\.done, last\.focusAfter\);/, "Retry re-sends the same input");
+
+  // The write error sits above the list, in its own row with a Retry button.
+  const writeBranch = branch(LINKS, "writeError\n          ? h(", "loadError\n          ? h(");
+  assert.match(writeBranch, /role: "alert"/);
+  assert.match(writeBranch, /onClick: retryWrite/);
+});
+
+test("a link is never removed by one click: Unlink asks first, and Esc backs out", () => {
+  // With nothing to undo, the confirm is inline in the row it belongs to.
+  assert.match(LINKS, /var s18 = useState\(null\);\s*var confirmId = s18\[0\];/);
+  assert.match(LINKS, /props\.confirming\s*\?\s*h\(\s*React\.Fragment/, "the row swaps its button set while confirming");
+  assert.match(LINKS, /props\.busy \? "Working\\u2026" : "Confirm unlink"/, "the second click is labelled for what it does");
+  assert.match(LINKS, /"Keep " \+ name \+ " linked"/, "and Cancel names what it keeps");
+  assert.match(LINKS, /onClick: props\.onAskConfirm/, "the first button only asks");
+  assert.match(LINKS, /onClick: props\.onConfirm/, "the write is on the confirm button");
+  assert.match(LINKS, /onClick: props\.onCancel/);
+
+  // Esc cancels, on the row that owns the confirm.
+  assert.match(
+    LINKS,
+    /if \(event\.key === "Escape" && confirming\) \{\s*event\.stopPropagation\(\);\s*cancelUnlink\(id\);/,
+    "Esc puts the row back"
+  );
+  // And the confirm state is cleared before the write, so a failure leaves the
+  // row in its resting state with the link still there.
+  const confirmUnlinkFn = branch(LINKS, "function confirmUnlink(targetId, index) {", "if (!sceneId) return null;");
+  assert.match(confirmUnlinkFn, /setConfirmId\(null\);\s*applyWrite\(input, "Unlinked\.", /);
+});
+
+test("focus follows the row: into Confirm, back to Unlink, to a neighbour, or to the search box", () => {
+  // Ids are derived from the scene id so a neighbour can be focused by name
+  // after the list has been re-read.
+  assert.match(LINKS, /function unlinkId\(rowId\) \{ return "audio-support-links-unlink-" \+ rowId; \}/);
+  assert.match(LINKS, /function confirmUnlinkId\(rowId\) \{ return "audio-support-links-confirm-" \+ rowId; \}/);
+  assert.match(LINKS, /function linkId\(rowId\) \{ return "audio-support-links-link-" \+ rowId; \}/);
+  assert.match(LINKS, /var SEARCH_INPUT_ID = "audio-support-links-search";/);
+
+  assert.match(LINKS, /function askUnlink\(targetId\) \{\s*setConfirmId\(String\(targetId\)\);\s*setFocusTarget\(confirmUnlinkId\(targetId\)\);/, "asking moves the caret to Confirm");
+  assert.match(LINKS, /function cancelUnlink\(targetId\) \{\s*setConfirmId\(null\);\s*setFocusTarget\(unlinkId\(targetId\)\);/, "cancelling puts it back on Unlink");
+
+  // After a delete the caret goes to the row that slid into place, or the one
+  // above it, and to the search box when the list is now empty.
+  const confirmUnlinkFn = branch(LINKS, "function confirmUnlink(targetId, index) {", "if (!sceneId) return null;");
+  assert.match(confirmUnlinkFn, /var neighbour = rows\[index \+ 1\] \|\| rows\[index - 1\];/);
+  assert.match(confirmUnlinkFn, /applyWrite\(input, "Unlinked\.", neighbour \? unlinkId\(neighbour\.id\) : SEARCH_INPUT_ID\);/);
+
+  // A link lands the caret in the search box: the picker re-filters a moment
+  // later and the row it was on is about to go.
+  assert.match(LINKS, /applyWrite\(input, "Linked\.", SEARCH_INPUT_ID\);/);
+
+  // The focus itself happens after the render that produced the node.
+  assert.match(LINKS, /useEffect\(function \(\) \{\s*if \(!focusTarget\) return;\s*setFocusTarget\(null\);\s*focusById\(focusTarget\);\s*\}, \[focusTarget\]\);/);
+  assert.match(LINKS, /if \(focusAfter\) setFocusTarget\(focusAfter\);/, "the write handler hands over the target");
+});
+
+test("row buttons name the scene, not just its title", () => {
+  assert.match(
+    LINKS,
+    /var name = \(shared\.getSceneDisplayName\(row\) \|\| "Untitled"\) \+ " \(scene " \+ id \+ "\)";/,
+    "the accessible name carries the id as well as the name"
+  );
+  assert.match(LINKS, /"aria-label": "Unlink " \+ name,/);
+  assert.match(LINKS, /"aria-label": "Confirm unlink " \+ name,/);
+  assert.match(LINKS, /"aria-label": "Link " \+ name,/);
+  assert.match(LINKS, /"aria-label": "Keep " \+ name \+ " linked",/);
+});
+
+test("both lists say how many rows they are showing, and can load more", () => {
+  // The count comes from the query, not from the length of one page.
+  assert.match(LINKS, /var s10 = useState\(LIST_PAGE_SIZE\);\s*var listLimit = s10\[0\];/);
+  assert.match(LINKS, /var s11 = useState\(PICKER_PAGE_SIZE\);\s*var pickerLimit = s11\[0\];/);
+  assert.match(LINKS, /setListLimit\(listLimit \+ LIST_PAGE_SIZE\)/, "the linked list asks for the next page");
+  assert.match(LINKS, /setPickerLimit\(pickerLimit \+ PICKER_PAGE_SIZE\)/, "and so does the picker");
+  assert.match(LINKS, /per_page: listLimit,/, "the linked list's page size is the state, not a constant");
+  assert.match(LINKS, /per_page: pickerLimit, sort: "path"/, "and the picker's too");
+  assert.match(LINKS, /\[sceneId, listLimit\]/, "a new page size re-reads the list");
+  // AS-9: the search effect's dependencies are primitives only. `rows` (a new
+  // array after every write) and `scene` (a new object after every re-read)
+  // were both in there, so each link or unlink bought a second query 300 ms
+  // later for a list the user had not touched.
+  assert.match(LINKS, /\[sceneId, hasScene, isAudio, term, pickerLimit, searchNonce\]/, "and re-runs the search");
+  assert.match(LINKS, /var hasScene = !!scene;/, "the scene is passed in as a boolean, not as its object identity");
+  assert.equal(/\[[^\]]*\brows\b[^\]]*\]/.test(LINKS), false, "no effect lists rows as a dependency any more");
+
+  // "Showing N of M" is only offered while there is more to ask for.
+  assert.match(LINKS, /var listPageable = isAudio && rows\.length < total;/);
+  assert.match(LINKS, /"Showing " \+ rows\.length \+ " of " \+ total/);
+  assert.match(LINKS, /pickerFetched < pickerTotal/, "the picker's pager is tied to the count");
+  assert.match(LINKS, /"Showing " \+ pickerFetched \+ " of " \+ pickerTotal/);
+  assert.match(LINKS, /setPickerTotal\(result\.count\)/, "the count the query returned is kept");
+  // What was fetched is the server's row count, kept whole: which of those rows
+  // is on screen is decided at render time (see the next test).
+  assert.match(LINKS, /setPickerRows\(result\.scenes\);/, "the picker keeps the rows the server returned");
+  assert.match(LINKS, /var pickerFetched = pickerRows\.length;/, "and counts them, rather than counting a filtered copy");
+});
+
+test("the picker tells 'nothing matched' from 'already linked' from 'this scene'", () => {
+  assert.match(LINKS, /var s16 = useState\(null\);\s*var searchError = s16\[0\];/, "a failed search has its own state");
+  const catchPath = branch(LINKS, '.catch(function (err) {\n              // A search that failed is not a search with no matches', ".then(function () {");
+  assert.match(catchPath, /setSearchError\("Could not search the library\./, "the failure is reported as a failure");
+  assert.match(catchPath, /setPickerRows\(\[\]\);/, "with no rows kept for it");
+
+  // The empty sentence is chosen from the counts, never from "the list is empty".
+  assert.match(LINKS, /pickerFetched === 0\) \{\s*pickerEmptyText = "No scenes match that path\.";/);
+  assert.match(
+    LINKS,
+    /hiddenAll === pickerHiddenSelf && pickerHiddenSelf > 0\) \{\s*pickerEmptyText = "The only scene matching that path is this one — a scene cannot be linked to itself\.";/,
+    "the current scene being filtered out is its own sentence"
+  );
+  assert.match(LINKS, /" already linked\.";/, "and so is 'everything here is already linked'");
+
+  // AS-9: the two hidden counts are derived at render time, from the rows the
+  // search returned and the linked set the list holds — so linking a row makes
+  // it vanish from the picker without a second query.
+  assert.match(LINKS, /var visibleRows = pickerRows\.filter\(function \(candidate\) \{/, "what is on screen is filtered at render time");
+  assert.match(LINKS, /var pickerHiddenSelf = 0;\s*for \(var s = 0; s < pickerRows\.length; s\+\+\)/, "the current scene is counted, not assumed");
+  assert.match(LINKS, /var pickerHiddenLinked = Math\.max\(0, pickerFetched - visibleRows\.length - pickerHiddenSelf\);/);
+  assert.match(LINKS, /linkedNow\[sceneId\] = true;/, "and the current scene counts as linked");
+
+  // A search error renders its own alert with Retry, in place of the empty text.
+  const searchBranch = branch(LINKS, "searchError\n          ? h(", ": searching");
+  assert.match(searchBranch, /role: "alert"/);
+  assert.match(searchBranch, /setSearchNonce\(searchNonce \+ 1\)/, "Retry asks again");
+  assert.match(searchBranch, /"Retry"/);
+
+  // The pager styles exist for the row that says so.
+  assert.match(LINKS_CSS, /\.audio-support-links__pager \{/);
+  assert.match(LINKS_CSS, /\.audio-support-links__error-row \{/);
+});
+
+// --- query discipline (AS-9) ------------------------------------------------
+
+test("the two components on a scene page share one findScene", () => {
+  // The tab label (for the count) and the pane (for the list) both want the
+  // same scene, and each used to issue its own query. One short cache covers
+  // both; a write drops the entry so the next read is fresh.
+  assert.match(LINKS, /var SCENE_CACHE_MS = 15000;/);
+  assert.match(LINKS, /var sceneCache = \{\};/);
+  assert.match(LINKS, /function forgetScene\(sceneId\) \{\s*delete sceneCache\[String\(sceneId\)\];\s*\}/);
+  assert.match(
+    LINKS,
+    /function queryScene\(sceneId, fresh\) \{[\s\S]{0,400}?if \(!fresh && hit && now - hit\.at < SCENE_CACHE_MS\) \{\s*return hit\.promise;\s*\}/,
+    "a fresh-enough read is reused"
+  );
+
+  // A failed read is not cached: the next caller has to try again.
+  assert.match(LINKS, /promise\.then\(null, function \(\) \{\s*forgetScene\(key\);\s*\}\);/, "a rejection drops the entry");
+
+  // Both surfaces ask through it, and only through it.
+  const callSites = (LINKS.match(/queryScene\(/g) || []).length;
+  assert.equal(callSites, 3, "one definition and two callers (label and pane)");
+
+  // A write invalidates before the list is re-read, so the list is never built
+  // from a scene read that predates the write.
+  const writePath = branch(LINKS, "writeLinks(input)", "function retryWrite()");
+  assert.match(writePath, /forgetScene\(sceneId\);\s*return load\(\);/, "the write drops the cached scene before reloading");
+});
+
+test("the linked-scene lookup sends ids as variables, not as query text", () => {
+  assert.match(LINKS, /return "s" \+ index \+ ": findScene\(id: \$id" \+ index \+ "\) \{ " \+ SCENE_FIELDS \+ " \}";/);
+  assert.match(LINKS, /return "\$id" \+ index \+ ": ID!";/);
+  assert.match(LINKS, /return "query AudioSupportLinksByIds\(" \+ definitions \+ "\) \{ " \+ fields \+ " \}";/);
+  assert.equal(
+    /findScene\(id: "/.test(branch(LINKS, "function buildScenesByIdsQuery", "function scenesByIdsVariables")),
+    false,
+    "no id is concatenated into the document any more"
+  );
+
+  // The values travel in `variables`, one per alias.
+  assert.match(LINKS, /function scenesByIdsVariables\(ids\) \{[\s\S]{0,200}?variables\["id" \+ i\] = String\(ids\[i\]\);/);
+  assert.match(LINKS, /query: gql\(buildScenesByIdsQuery\(chunk\)\),\s*variables: scenesByIdsVariables\(chunk\),/, "and are passed to Apollo");
+
+  // The guard stays: the ids are still checked before they reach a query.
+  assert.match(LINKS, /function canonicalId\(value\) \{[\s\S]{0,200}?return \/\^\[1-9\]\[0-9\]\*\$\/\.test\(id\) \? id : null;/);
+  assert.match(LINKS, /var id = canonicalId\(ids\[w\]\);\s*if \(id !== null\) wanted\.push\(id\);/, "and fetchScenesByIds filters through it");
 });

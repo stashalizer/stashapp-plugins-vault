@@ -33,6 +33,15 @@
   --ca-card: #1b1e20;
   --ca-raised: #23272a;
 
+  /* state surfaces — derived from the five steps above, named for the state
+     they paint so a rule reads "hover" or "selected" instead of opening with
+     a sixth hex. They are hand-derived: each one sits between two of the
+     steps above, and tests/carbon-arc.test.mjs fails if a rule inlines the
+     value instead of reading the token. */
+  --ca-raised-hover: #212427;   /* hover over a card or a secondary button */
+  --ca-card-selected: #20211f;  /* the grid card that is checked or selected */
+  --ca-field-disabled: #101314; /* a disabled input well, a shade under canvas */
+
   /* hairlines */
   --ca-line: #2a2e31;
   --ca-line-2: #3a3f43;

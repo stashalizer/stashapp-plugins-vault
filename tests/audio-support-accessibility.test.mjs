@@ -170,6 +170,30 @@ test("the chip button resets browser chrome and has a visible focus ring", () =>
     "button defaults are cleared so the chip keeps its inline text look"
   );
   assert.match(CSS, /\.audio-support-overlay__chip \{[\s\S]*?cursor: move;[\s\S]*?touch-action: none;/, "drag cursor and touch-action survive");
-  assert.match(CSS, /\.audio-support-overlay__chip:focus-visible \{\s*outline: 2px solid var\(--ca-arc, #6ee7ff\);\s*outline-offset: 2px;/, "keyboard focus is visible");
+  // AS-5: the ring reads the accent token instead of naming a colour, and the
+  // same ring is restated for every control in the overlay at the end of the
+  // sheet (the overlay and the dock share --as-accent).
+  assert.match(
+    CSS,
+    /\.audio-support-overlay__chip:focus-visible \{\s*outline: 2px solid var\(--as-accent\);\s*outline-offset: 2px;/,
+    "keyboard focus is visible"
+  );
+  assert.match(
+    CSS,
+    /\.audio-support-overlay :focus-visible,\s*\.audio-support-dock :focus-visible \{\s*outline: 2px solid var\(--as-accent\);\s*outline-offset: 2px;/,
+    "every control in the overlay and the dock gets the same ring"
+  );
+  assert.match(
+    CSS,
+    /--as-accent: var\(--ca-arc, var\(--bs-primary, #6ee7ff\)\);/,
+    "the ring follows the theme signal, then the host primary, then the cyan the player was drawn with"
+  );
   assert.match(CSS, /\.audio-support-overlay:focus \{\s*outline: none;/, "the overlay root focus fallback draws no box");
+
+  // The root is the only rule allowed to remove the outline: a control without
+  // one is a control a keyboard cannot see. Comments sit above that rule, so
+  // they have to come off before the selector is read.
+  const withoutComments = CSS.replace(/\/\*[\s\S]*?\*\//g, "");
+  const removals = [...withoutComments.matchAll(/^([^{}]*?):focus\s*\{\s*outline: none;/gm)].map((m) => m[1].trim());
+  assert.deepEqual(removals, [".audio-support-overlay"], "no control loses its outline");
 });

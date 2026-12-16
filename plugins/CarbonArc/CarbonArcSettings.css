@@ -53,14 +53,32 @@
 @media (hover: hover) and (pointer: fine) {
   .ca-tile:hover {
     border-color: var(--ca-line-2, #3a3f43);
-    background: #212427;
+    background: var(--ca-raised-hover, #212427);
   }
+}
+
+/* Pressed. Outside the hover gate on purpose: a touch screen never hovers, so
+   :active is the only feedback a tap on a tile gets. The ground is the hover
+   ground — the tile does not go darker than a hover, or the row would flicker
+   from one step to another on the way to the click — and the brighter rim is
+   what marks the press. */
+.ca-tile:active {
+  border-color: var(--ca-line-2, #3a3f43);
+  background: var(--ca-raised-hover, #212427);
 }
 
 .ca-tile--on {
   border-color: var(--ca-arc-40, rgba(194, 161, 118, 0.4));
   background: var(--ca-arc-12, rgba(194, 161, 118, 0.12));
   box-shadow: inset 2px 0 0 var(--ca-arc, #c2a176);
+}
+
+/* The selected tile pressed: `.ca-tile:active` would otherwise paint over its
+   signal tint — same specificity, and it comes later — so the colour deepens
+   one step and the rim goes to full signal instead. */
+.ca-tile--on:active {
+  border-color: var(--ca-arc, #c2a176);
+  background: var(--ca-arc-24, rgba(194, 161, 118, 0.24));
 }
 
 .ca-tile--on .ca-tile__label { color: var(--ca-tx-1, #e6e4de); }
@@ -317,4 +335,23 @@ input[type="range"].ca-bright__range::-moz-range-thumb {
   align-items: center;
   gap: 10px;
   flex-wrap: wrap;
+}
+
+/* Carries the copy result to a screen reader. The button's own label changes
+   too, but a focused button's new label is not announced, so the outcome is
+   also written into a polite live region that is always in the page and only
+   ever changes its text. Kept out of the layout without leaving the
+   accessibility tree: `display: none` or `visibility: hidden` would take the
+   announcement away with the box. */
+.ca-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
 }

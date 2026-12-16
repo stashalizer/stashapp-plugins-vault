@@ -5,25 +5,32 @@
  * <canvas> here would hijack every Filters-panel transform on the scene page.
  *
  * left/top are set by SceneRotation.js from the saved position, defaulting to
- * the top-right corner opposite the videojs control bar. The values below are
- * only a pre-JS fallback, so they must stay consistent with the script's
- * defaults (see BAR_INSET). Never set `right` here as well: with a shrink-to-fit
+ * the BOTTOM-LEFT corner, above the videojs control bar (top-right is where
+ * QuestingAdventurer's panel sits by default at the same z-index). The values
+ * below are only a pre-JS fallback and must stay consistent with the script's
+ * defaults (BAR_INSET, CONTROL_BAR_RESERVED); placeBar() writes an inline top
+ * and clears the bottom. Never set `right` here as well: with a shrink-to-fit
  * width, left + right would stretch the cluster and splay its buttons out. */
 
 .scene-rotation-bar {
   position: absolute;
   left: 8px;
-  top: 8px;
+  bottom: 52px; /* pre-JS fallback: bottom-left, above the control bar */
+  top: auto;
   z-index: 10;
   display: flex;
   align-items: center;
   gap: 2px;
   padding: 2px;
   border-radius: 6px;
-  background: rgba(0, 0, 0, 0.55);
+  /* A deeper tint than the old 0.55: the resting bar is faded to 0.45, so the
+     fill has to carry more of the contrast itself. Measured over a mid-grey
+     (#808080) frame: text vs fill was 2.45:1 at 0.35/0.55 and is 3.40:1 at
+     0.45/0.62; at full opacity (hover, focus, drag) it is 13.1:1. */
+  background: rgba(0, 0, 0, 0.62);
   color: #fff;
   font: 500 12px/1 system-ui, -apple-system, "Segoe UI", sans-serif;
-  opacity: 0.35;
+  opacity: 0.45;
   transition: opacity 0.15s ease;
   pointer-events: auto;
   user-select: none;
@@ -46,8 +53,8 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 14px;
-  height: 22px;
+  width: 18px;
+  height: 24px;
   margin-right: 1px;
   border-radius: 4px;
   color: rgba(255, 255, 255, 0.55);
@@ -71,8 +78,8 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 22px;
-  height: 22px;
+  width: 24px;
+  height: 24px;
   padding: 0;
   border: 0;
   border-radius: 4px;
@@ -88,8 +95,11 @@
   background: rgba(255, 255, 255, 0.18);
 }
 
-.scene-rotation-bar__button:focus-visible {
-  outline: 2px solid #4fc3f7;
+.scene-rotation-bar__button:focus-visible,
+.scene-rotation-bar__grip:focus-visible {
+  /* Carbon Arc's signal when it is installed, the cyan this bar was drawn with
+     otherwise — a hard-coded ring ignored the theme's own focus colour. */
+  outline: 2px solid var(--ca-arc, #4fc3f7);
   outline-offset: 1px;
 }
 
@@ -137,16 +147,17 @@
   opacity: 0.75;
 }
 
-/* Touch targets shrink the available width on phones, and a 22px hit area is
-   below the 44px guideline, so grow the buttons rather than just shrinking the
-   cluster. The grip grows too — a 14px drag target is unusable on a phone. */
-@media (max-width: 640px) {
+/* Touch targets: a 24px hit area is still below the 44px guideline, so grow
+   the buttons to 32px on a coarse pointer — and for the grip too, an 18px drag
+   target is unusable with a thumb. Keyed on the pointer, not on width: a touch
+   laptop is wide and still needs the larger targets. */
+@media (pointer: coarse) {
   .scene-rotation-bar {
     padding: 3px;
   }
 
   .scene-rotation-bar__grip {
-    width: 20px;
+    width: 24px;
     height: 32px;
     font-size: 14px;
   }
@@ -160,5 +171,60 @@
   .scene-rotation-bar__value {
     min-width: 34px;
     font-size: 13px;
+  }
+}
+
+/* Reduced motion: the fade is decoration, not information. */
+@media (prefers-reduced-motion: reduce) {
+  .scene-rotation-bar {
+    transition: none;
+  }
+}
+
+/* --- Settings > Tools row (SceneRotationSettings.js) ----------------------
+   The row is Stash's own `.setting`; only the radio group inside it needs a
+   shape. Kept in this stylesheet because the plugin ships one CSS file. */
+.scene-rotation-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.scene-rotation-settings__option {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+  margin: 0;
+  font-weight: 400;
+  cursor: pointer;
+}
+
+.scene-rotation-settings__option input {
+  margin: 0;
+  align-self: center;
+}
+
+.scene-rotation-settings__label {
+  font-weight: 600;
+}
+
+.scene-rotation-settings__hint {
+  flex-basis: 100%;
+  padding-left: 22px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--bs-secondary-color, #9aa7ae);
+}
+
+.scene-rotation-settings__option input:focus-visible {
+  outline: 2px solid var(--ca-arc, #4fc3f7);
+  outline-offset: 2px;
+}
+
+@media (pointer: coarse) {
+  .scene-rotation-settings__option {
+    min-height: 32px;
   }
 }

@@ -264,6 +264,7 @@ test("the chip button resets browser styles and exposes a focus ring", () => {
     /\.questing-adventurer-panel__chip \{[\s\S]*?appearance: none;[\s\S]*?border: 0;[\s\S]*?font: inherit;/,
     "button defaults are cleared so the chip keeps its three-span look"
   );
-  assert.match(CSS, /\.questing-adventurer-panel__chip:focus-visible \{\s*outline: 1px solid var\(--qa-accent-soft\);/);
+  // QA-7: the chip's own 1px ghost ring became the panel-wide 2px ring.
+  assert.match(CSS, /\.questing-adventurer-panel :focus-visible \{\s*outline: 2px solid var\(--qa-focus\);\s*outline-offset: 2px;/);
   assert.match(CSS, /\.questing-adventurer-panel:focus \{\s*outline: none;/, "the panel container does not draw a ring");
 });

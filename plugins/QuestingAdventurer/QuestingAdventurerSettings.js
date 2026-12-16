@@ -103,6 +103,69 @@
   // any control writes it back, so editing a trigger cannot drop bindings.
   let latestTagBindings = null;
 
+  // Which of the three lists THIS page has changed since it last read or wrote
+  // the config.
+  //
+  // `latestTriggers` and friends are snapshots taken when the page loaded, and
+  // the overlay writes the same config from the other side. A page that only
+  // added a tag binding would write back the trigger list it read minutes ago
+  // and silently revert whatever the overlay had saved since — so only a list
+  // marked here replaces what the fresh `loadConfig()` returned; the rest is
+  // written back exactly as the server has it.
+  const editedLists = { triggers: false, moves: false, tagBindings: false };
+
+  /**
+   * The three lists a save should write: the snapshot for the ones this page
+   * edited, the freshly read values for the rest.
+   */
+  function listsForSave(stored, fallback) {
+    const base = stored || {};
+    const fb = fallback || {};
+    function pick(edited, latest, key) {
+      if (edited && Array.isArray(latest)) return latest;
+      if (Array.isArray(base[key])) return base[key];
+      return Array.isArray(fb[key]) ? fb[key] : [];
+    }
+    return {
+      moves: pick(editedLists.moves, latestMoves, "moves"),
+      triggers: pick(editedLists.triggers, latestTriggers, "triggers"),
+      tagBindings:
+        editedLists.tagBindings && Array.isArray(latestTagBindings)
+          ? shared.normalizeTagBindings(latestTagBindings)
+          : shared.normalizeTagBindings(base.tagBindings),
+    };
+  }
+
+  // --- save status -----------------------------------------------------------
+  //
+  // Saves happen in module-level helpers that no component owns, and until now
+  // a failed write was only a console.error: the page looked exactly like a
+  // successful one. The status is module state with a listener list; the page
+  // subscribes and renders it as role=status (saving / saved) or role=alert
+  // with a Retry that re-runs the same save.
+
+  let saveStatus = { kind: "idle", text: "", at: 0 };
+  const saveStatusListeners = [];
+
+  function setSaveStatus(kind, text) {
+    saveStatus = { kind: kind, text: text || "", at: Date.now() };
+    saveStatusListeners.slice().forEach(function (listener) {
+      try {
+        listener(saveStatus);
+      } catch (err) {
+        console.error("QuestingAdventurer settings: save status listener threw", err);
+      }
+    });
+  }
+
+  function subscribeSaveStatus(listener) {
+    saveStatusListeners.push(listener);
+    return function () {
+      const index = saveStatusListeners.indexOf(listener);
+      if (index !== -1) saveStatusListeners.splice(index, 1);
+    };
+  }
+
   function generateId() {
     if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
       return crypto.randomUUID();
@@ -209,26 +272,23 @@
     }
     saving = true;
     pendingSave = false;
+    setSaveStatus("saving", "Saving\u2026");
     try {
       const stored = (await storage.loadConfig()) || {};
-      // Falling back to the stored arrays (not `[]`) matters now that this
-      // function is also called by controls that never touch triggers: adding
-      // a tag binding as the first action on the page used to write an empty
-      // trigger list, because `latestTriggers` was still null.
-      const triggersToSave = Array.isArray(latestTriggers)
-        ? latestTriggers
-        : Array.isArray(stored.triggers)
-        ? stored.triggers
-        : [];
-      const movesToSave = Array.isArray(latestMoves)
-        ? latestMoves
-        : Array.isArray(stored.moves)
-        ? stored.moves
-        : [];
-      const bindingsToSave = Array.isArray(latestTagBindings)
-        ? latestTagBindings
-        : shared.normalizeTagBindings(stored.tagBindings);
-      const merged = {
+      // The lists this page owns come from its snapshots; everything else is
+      // what `loadConfig()` just returned, so a concurrent overlay save (its
+      // collapsed/opacity/panelPos/showAddControls, or a trigger it edited) is
+      // never reverted by a page that did not touch it. `stored` also replaces
+      // the old `[]` fallback: a page that only added a tag binding must write
+      // the stored trigger list, not an empty one.
+      const lists = listsForSave(stored, { moves: latestMoves || [], triggers: latestTriggers || [] });
+      const movesToSave = lists.moves;
+      const triggersToSave = lists.triggers;
+      const bindingsToSave = lists.tagBindings;
+      // Spread the freshly read config first: any field this page does not
+      // know about (a newer overlay version writes one, say) survives the
+      // save instead of being dropped by a hand-built object.
+      const merged = Object.assign({}, stored, {
         moves: movesToSave,
         triggers: triggersToSave,
         // Sanitize on the way out as well as on the way in: a row the page
@@ -262,31 +322,47 @@
         showAddControls: stored.showAddControls === true,
         showManualControls: stored.showManualControls === true,
         hardware: stored.hardware && typeof stored.hardware === "object" ? stored.hardware : {},
-      };
+      });
       const result = storage.saveConfig(merged, function (latest) {
+        const fresh = listsForSave(latest, { moves: movesToSave, triggers: triggersToSave });
         return Object.assign({}, latest || {}, {
-          moves: movesToSave,
-          triggers: triggersToSave,
+          moves: fresh.moves,
+          triggers: fresh.triggers,
           tagBindings: shared.normalizeTagBindings(bindingsToSave),
         });
       }, "Questing Adventurer settings");
       await result;
+      // What was written is the new baseline: the next save compares against
+      // it, and the page's snapshots now match the server.
+      latestTriggers = triggersToSave;
+      latestMoves = movesToSave;
+      latestTagBindings = shared.normalizeTagBindings(bindingsToSave);
+      editedLists.triggers = false;
+      editedLists.moves = false;
+      editedLists.tagBindings = false;
       saving = false;
+      setSaveStatus("saved", "Saved");
       if (pendingSave) saveTriggersNow();
     } catch (err) {
+      // A refused write is not a quiet one: the page shows role=alert and a
+      // Retry that calls saveTriggersNow() again with the same snapshots (the
+      // edited flags stay set, so the retry sends the same change).
       console.error("QuestingAdventurer settings: save failed:", err);
       saving = false;
+      setSaveStatus("error", "Could not save: " + String((err && err.message) || err));
       if (pendingSave) saveTriggersNow();
     }
   }
 
   function saveTriggers(newTriggers) {
     latestTriggers = newTriggers;
+    editedLists.triggers = true;
     saveTriggersNow();
   }
 
   function saveMoves(newMoves) {
     latestMoves = newMoves;
+    editedLists.moves = true;
     saveTriggersNow();
   }
 
@@ -319,6 +395,14 @@
     const [hardwareStatus, setHardwareStatus] = useState("");
     const [editingId, setEditingId] = useState(null);
     const [footerText, setFooterText] = useState("");
+    // Save feedback from the module-level save helper (see saveStatus there):
+    // "saving" / "saved" render as role=status, "error" as role=alert with a
+    // Retry that re-sends the same save. Before this, a refused write was a
+    // console.error and the page looked exactly like a successful one.
+    const [saveFeedback, setSaveFeedback] = useState(function () { return saveStatus; });
+    useEffect(function () {
+      return subscribeSaveStatus(setSaveFeedback);
+    }, []);
     // Playback rules: per-trigger scene/marker bindings. `autoDraft` holds the
     // uncommitted scene input per trigger, `sceneMarkerCache` the marker lists
     // fetched from Stash so a rule can name a marker instead of a timecode.
@@ -327,6 +411,11 @@
     const markerRequests = useRef({});
     const inputRef = useRef(null);
     const editingIdRef = useRef(null);
+    // Escape cancels an inline edit, but removing the focused input also fires
+    // blur — and the blur handler used to commit the text the user had just
+    // cancelled. The flag is set by cancelEdit() and read by every commit
+    // path; beginEdit() clears it for the next edit.
+    const editCancelledRef = useRef(false);
 
     useEffect(function () {
       let mounted = true;
@@ -359,6 +448,7 @@
             // Persist the migrated form. Both arrays are seeded first so the
             // save writes the migrated shape, not the v1' one it replaced.
             latestMoves = migrated.moves;
+            editedLists.moves = true;
             saveTriggers(migrated.triggers);
           }
           if (stored && stored.hardware && typeof stored.hardware === "object") {
@@ -410,6 +500,37 @@
       setReloadToken(function (token) { return token + 1; });
     }
 
+    function retrySave() {
+      // The snapshots still hold the change the refused write carried and the
+      // edited flags are still set, so this re-sends exactly the same save —
+      // the user does not have to retype or re-click anything.
+      saveTriggersNow();
+    }
+
+    // The page's only save feedback: role=status while saving and after a
+    // successful write, role=alert plus a Retry after a refused one.
+    function renderSaveFeedback() {
+      if (!saveFeedback || saveFeedback.kind === "idle") return null;
+      if (saveFeedback.kind === "error") {
+        return h("div", { className: "questing-adventurer-settings__save-error" },
+          h("p", { className: "questing-adventurer-settings__error", role: "alert" }, saveFeedback.text),
+          h("button", {
+            type: "button",
+            className: "questing-adventurer-settings__error-retry",
+            onClick: retrySave,
+          }, "Retry save")
+        );
+      }
+      const label = saveFeedback.kind === "saving"
+        ? "Saving\u2026"
+        : "Saved" + (saveFeedback.at ? " at " + new Date(saveFeedback.at).toLocaleTimeString() : "");
+      return h("p", {
+        className: "questing-adventurer-settings__save-status",
+        role: "status",
+        "aria-live": "polite",
+      }, label);
+    }
+
     useEffect(function () {
       if (editingId && inputRef.current) {
         inputRef.current.focus();
@@ -433,6 +554,16 @@
     }, [triggers]);
 
     editingIdRef.current = editingId;
+
+    function beginEdit(id) {
+      editCancelledRef.current = false;
+      setEditingId(id);
+    }
+
+    function cancelEdit() {
+      editCancelledRef.current = true;
+      setEditingId(null);
+    }
 
     function commitTriggers(nextTriggers) {
       setEditingId(null);
@@ -487,13 +618,14 @@
       commitTriggers(nextTriggers);
     }
 
-    function deleteMove(id) {
-      // Detach the move from every trigger it's currently attached to.
-      // (The "Delete move" button on each move row in the settings page is
-      // for v2 semantics: the move stays in the global library, but it's
-      // removed from every trigger's attachedMoveIds.)
+    // Detach one move from ONE trigger — the same rule as the overlay's ×.
+    // The button used to say "Delete move" while keeping the move in the
+    // library, and it detached it from every trigger rather than the one the
+    // row sits under. Library deletion is the move library's × (with its
+    // confirm), which is a different button with a different name.
+    function detachMove(id, triggerId) {
       const nextTriggers = triggers.map(function (node) {
-        if (node.type === "trigger" && Array.isArray(node.attachedMoveIds)) {
+        if (node.type === "trigger" && node.id === triggerId && Array.isArray(node.attachedMoveIds)) {
           return {
             ...node,
             attachedMoveIds: node.attachedMoveIds.filter(function (mid) {
@@ -533,6 +665,7 @@
         // carries both changes.
         const nextBindings = tagBindings.filter(function (b) { return b.triggerId !== id; });
         latestTagBindings = nextBindings;
+        editedLists.tagBindings = true;
         setTagBindings(nextBindings);
       }
       commitTriggers(nextTriggers);
@@ -616,6 +749,7 @@
     }
 
     function editNode(id, newText) {
+      if (editCancelledRef.current) return;
       if (editingIdRef.current !== id) return;
       const trimmed = newText.trim();
       if (!trimmed) {
@@ -649,13 +783,17 @@
         onKeyDown: function (e) {
           if (e.key === "Enter") {
             e.preventDefault();
+            editCancelledRef.current = false;
             editNode(node.id, e.target.value);
           } else if (e.key === "Escape") {
             e.preventDefault();
-            setEditingId(null);
+            cancelEdit();
           }
         },
         onBlur: function (e) {
+          // Escape unmounts the input, and removing a focused input fires
+          // blur: without this check the cancelled text was committed anyway.
+          if (editCancelledRef.current) return;
           editNode(node.id, e.target.value);
         },
       });
@@ -716,15 +854,20 @@
     async function saveHardware() {
       try {
         const stored = (await storage.loadConfig()) || {};
+        // Same rule as the trigger save: only the lists this page edited come
+        // from its snapshots, the rest is what the server has right now — so
+        // saving a hardware setting cannot revert the overlay's moves.
+        const lists = listsForSave(stored, { moves: moves, triggers: triggers });
         const payload = Object.assign({}, stored, {
-          moves: latestMoves || moves,
-          triggers: latestTriggers || triggers,
+          moves: lists.moves,
+          triggers: lists.triggers,
           hardware: hardware,
         });
         await storage.saveConfig(payload, function (latest) {
+          const fresh = listsForSave(latest, { moves: lists.moves, triggers: lists.triggers });
           return Object.assign({}, latest || {}, {
-            moves: latestMoves || moves,
-            triggers: latestTriggers || triggers,
+            moves: fresh.moves,
+            triggers: fresh.triggers,
             hardware: hardware,
           });
         }, "Questing Adventurer hardware");
@@ -1117,6 +1260,7 @@
     function commitTagBindings(next) {
       const normalized = shared.normalizeTagBindings(next);
       latestTagBindings = normalized;
+      editedLists.tagBindings = true;
       setTagBindings(normalized);
       saveTriggersNow();
     }
@@ -1322,7 +1466,7 @@
                 {
                   title: "Double-click to edit",
                   onDoubleClick: function () {
-                    setEditingId(trigger.id);
+                    beginEdit(trigger.id);
                   },
                 },
                 trigger.name
@@ -1457,12 +1601,12 @@
         (trigger.attachedMoveIds || []).map(function (moveId) {
           const move = moves.find(function (m) { return m.id === moveId; });
           if (!move) return null;
-          return renderMove(move, true);
+          return renderMove(move, true, trigger.id, trigger.name);
         })
       );
     }
 
-    function renderMove(move, indented) {
+    function renderMove(move, indented, parentTriggerId, parentTriggerName) {
       return h(
         "div",
         {
@@ -1481,7 +1625,7 @@
                 {
                   title: "Double-click to edit",
                   onDoubleClick: function () {
-                    setEditingId(move.id);
+                    beginEdit(move.id);
                   },
                 },
                 move.text
@@ -1532,10 +1676,13 @@
           h(
             "button",
             {
-              title: "Delete move",
+              title: parentTriggerName ? "Detach from " + parentTriggerName : "Detach from trigger",
+              "aria-label": parentTriggerName
+                ? "Detach " + move.text + " from " + parentTriggerName
+                : "Detach " + move.text + " from its trigger",
               className: "questing-adventurer-settings__delete-btn",
               onClick: function () {
-                deleteMove(move.id);
+                detachMove(move.id, parentTriggerId);
               },
             },
             "×"
@@ -1563,6 +1710,7 @@
     }
 
     function editMoveText(id, newText) {
+      if (editCancelledRef.current) return;
       if (editingIdRef.current !== id) return;
       const trimmed = newText.trim();
       if (!trimmed) {
@@ -1616,13 +1764,15 @@
                         onKeyDown: function (e) {
                           if (e.key === "Enter") {
                             e.preventDefault();
+                            editCancelledRef.current = false;
                             editMoveText(move.id, e.target.value);
                           } else if (e.key === "Escape") {
                             e.preventDefault();
-                            setEditingId(null);
+                            cancelEdit();
                           }
                         },
                         onBlur: function (e) {
+                          if (editCancelledRef.current) return;
                           editMoveText(move.id, e.target.value);
                         },
                       })
@@ -1631,7 +1781,7 @@
                         {
                           title: "Double-click to edit",
                           onDoubleClick: function () {
-                            setEditingId(move.id);
+                            beginEdit(move.id);
                           },
                         },
                         move.text
@@ -1722,6 +1872,7 @@
       "div",
       { className: "questing-adventurer-settings" },
       h("h2", { className: "questing-adventurer-settings__header" }, "Questing Adventurer"),
+      renderSaveFeedback(),
       h(
         "div",
         { className: "questing-adventurer-settings__body" },

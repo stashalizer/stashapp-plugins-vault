@@ -248,8 +248,16 @@
   background-color: rgba(128, 128, 128, 0.16);
 }
 
-.elg-set__icon-button {
-  padding: 0.05rem 0.4rem;
+/* Icon-only controls in the table: the glyphs are 13-16px and Bootstrap's
+   btn-sm padding leaves them a ~20px box. 24px minimum, 32px on touch. */
+.elg-set__icon-button,
+.elg-set__row [data-row-action] {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  min-height: 24px;
+  padding: 0 0.35rem;
   line-height: 1.4;
 }
 
@@ -458,6 +466,20 @@
   color: var(--elg-muted);
 }
 
+/* csLib is there but the server copy could not be reached: the browser copy is
+   what is on screen, and the note says so instead of claiming the config is
+   stored on the server. */
+.elg-set__storage--degraded {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem 0.6rem;
+  margin: 0;
+  max-width: 70ch;
+  font-size: var(--elg-fs-micro);
+  color: var(--elg-danger);
+}
+
 .elg-set__confirm {
   display: flex;
   align-items: center;
@@ -470,11 +492,18 @@
 }
 
 .elg-set__link {
-  padding: 0;
+  /* 12px (the micro step was 11px) and a real box around it: as a bare inline
+     text run with no padding this control was ~15px tall — untargetable on a
+     touch screen and awkward with a mouse. 24px minimum, 32px on touch. */
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+  padding: 0.25rem 0.45rem;
+  margin: -0.25rem -0.45rem;
   border: 0;
   background: none;
   color: var(--elg-muted);
-  font-size: var(--elg-fs-micro);
+  font-size: 12px;
   text-decoration: underline;
   text-underline-offset: 0.18em;
   cursor: pointer;
@@ -589,7 +618,14 @@
 }
 
 .elg-set__dismiss {
-  padding: 0 0.2rem;
+  /* A 16px glyph with almost no padding was a ~18px hit area; 24px square is
+     the smallest comfortable target, 32px under a coarse pointer (below). */
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  min-height: 24px;
+  padding: 0;
   border: 0;
   background: none;
   color: var(--elg-muted);
@@ -621,7 +657,7 @@
 
 /* --- narrow --------------------------------------------------------------- */
 
-@media (max-width: 760px) {
+@media (max-width: 820px) {
   .elg-set {
     padding: 1.25rem 1rem 1.5rem;
   }
@@ -651,6 +687,24 @@
 
   .elg-set__kbd {
     display: none;
+  }
+}
+
+/* Touch: every icon-only control grows to a full 32px target. A coarse
+   pointer has no hover to reveal anything and a thumb is not a cursor. */
+@media (pointer: coarse) {
+  .elg-set__dismiss,
+  .elg-set__icon-button,
+  .elg-set__row [data-row-action] {
+    min-width: 32px;
+    min-height: 32px;
+    padding: 0 0.5rem;
+  }
+
+  .elg-set__link {
+    min-height: 32px;
+    padding: 0.4rem 0.55rem;
+    margin: -0.4rem -0.55rem;
   }
 }
 

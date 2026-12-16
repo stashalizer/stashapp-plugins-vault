@@ -28,6 +28,8 @@
  *
  * Failure modes handled here: PluginApi missing, CarbonArcStore missing, a
  * clipboard that refuses to work. Each leaves Stash's own settings working.
+ * The copy result is spoken through a polite live region as well as
+ * relabelled: a focused button's new label is not announced.
  *
  * License: AGPL-3.0
  */
@@ -373,6 +375,13 @@
     var setCopied = pair[1];
     var css = store.loginCss(store.get());
 
+    /* What the live region says. A sentence, not the button's own label: the
+       clip is announced on its own, with no button next to it to explain it.
+       Idle is empty, so the region is silent until something happens. */
+    var announced = "";
+    if (copied === "ok") announced = "Login CSS copied to the clipboard.";
+    else if (copied === "fail") announced = "Copy failed. Select the CSS above and copy it manually.";
+
     function fallback() {
       try {
         var area = document.createElement("textarea");
@@ -422,6 +431,15 @@
           "button",
           { type: "button", className: "btn btn-secondary", onClick: onCopy },
           copied === "ok" ? "Copied" : copied === "fail" ? "Copy failed — select the text above" : "Copy login CSS"
+        ),
+        /* The button's label changes to the result, and a focused button's new
+           label is not read out. This is the line a screen reader does hear:
+           the region is rendered from the first paint — empty — because a live
+           region has to exist before the text inside it changes. */
+        h(
+          "span",
+          { className: "ca-sr-only", role: "status", "aria-live": "polite" },
+          announced
         )
       )
     );

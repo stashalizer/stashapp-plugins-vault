@@ -134,15 +134,22 @@
 
 /* The region the panel is pointed at. With one filter this is invisible (it is
    also the only one), with several it is the difference between editing the
-   right region and the wrong one. `--mf-accent` is declared on the chrome, so it
-   is not inherited here — the literal value matches it. */
+   right region and the wrong one. The colour is the shared accent token (see
+   :root): the border is the accent itself and the two hairlines are 50 % / 25 %
+   of it. The static shadows are the pre-color-mix fallback — the colour they
+   name is the cyan accent, so a browser without color-mix draws the same thing
+   it drew before. */
 .mosaic-filter-rectangle--selected,
 .mosaic-filter-rectangle--selected:hover {
-  border-color: #7cc4ff;
+  border-color: var(--mf-accent);
   box-shadow:
     0 0 0 1px rgba(124, 196, 255, 0.5),
     0 0 16px rgba(0, 0, 0, 0.22),
     inset 0 0 0 1px rgba(124, 196, 255, 0.25);
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--mf-accent) 50%, transparent),
+    0 0 16px rgba(0, 0, 0, 0.22),
+    inset 0 0 0 1px color-mix(in srgb, var(--mf-accent) 25%, transparent);
 }
 
 /* Resize handle in the bottom-right corner of the rectangle. The handle is
@@ -268,6 +275,25 @@
    meant for the video, the filter rectangle or the control bar — only the
    pill and the panel opt back in.
    --------------------------------------------------------------------------- */
+/* The accent follows the host theme: Carbon Arc's signal when it is there, and
+   the cyan this player was drawn with when it is not (the chrome sits on the
+   video, where the theme's graphite inks do not apply). Declared on :root, not
+   on .mosaic-filter-chrome, because the selected region's outline is drawn on
+   the rectangle — a sibling of the chrome, not a child of it. */
+:root {
+  --mf-accent: var(--ca-arc, #7cc4ff);
+  --mf-accent-soft: rgba(124, 196, 255, 0.16);
+}
+
+/* The soft tint is derived from the accent where the browser can mix colours
+   (Chrome 111+, Firefox 113+, Safari 16.2+). Older engines keep the cyan tint
+   above, which is the accent's own fallback. */
+@supports (color: color-mix(in srgb, #ffffff 1%, transparent)) {
+  :root {
+    --mf-accent-soft: color-mix(in srgb, var(--mf-accent) 16%, transparent);
+  }
+}
+
 .mosaic-filter-chrome {
   /* Tokens. The player chrome is always dark (video.js draws its own bar and
      never follows the Stash light/dark theme), so these are deliberately not
@@ -279,10 +305,10 @@
   --mf-line-strong: rgba(255, 255, 255, 0.28);
   --mf-text: rgba(255, 255, 255, 0.94);
   --mf-text-dim: rgba(255, 255, 255, 0.58);
-  --mf-accent: #7cc4ff;
-  --mf-accent-soft: rgba(124, 196, 255, 0.16);
   --mf-reverse: #f0b46a;
   --mf-radius: 10px;
+  --mf-radius-sm: 6px;
+  --mf-radius-xs: 4px;
   --mf-pill-h: 28px;
 
   position: absolute;
@@ -391,7 +417,7 @@
   border-radius: 50%;
   border: 1.5px solid rgba(255, 255, 255, 0.42);
   background: transparent;
-  box-shadow: 0 0 0 0 rgba(124, 196, 255, 0);
+  box-shadow: 0 0 0 0 transparent;
   transition: background 120ms ease, border-color 120ms ease, box-shadow 120ms ease;
 }
 
@@ -410,7 +436,7 @@
 }
 
 .mosaic-filter-pill__label {
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 600;
   letter-spacing: 0.02em;
 }
@@ -497,7 +523,8 @@
 }
 
 .mosaic-filter-panel__title {
-  font-size: 10.5px;
+  /* Uppercase micro label: the 11px step is the floor for this row. */
+  font-size: 11px;
   font-weight: 700;
   letter-spacing: 0.09em;
   text-transform: uppercase;
@@ -505,7 +532,7 @@
 }
 
 .mosaic-filter-panel__source {
-  font-size: 10.5px;
+  font-size: 11px;
   color: var(--mf-text-dim);
   border: 1px solid var(--mf-line);
   border-radius: 999px;
@@ -526,7 +553,7 @@
   height: 22px;
   padding: 0;
   border: 0;
-  border-radius: 5px;
+  border-radius: var(--mf-radius-xs);
   background: transparent;
   color: var(--mf-text-dim);
   cursor: pointer;
@@ -559,13 +586,14 @@
   align-items: center;
   gap: 2px;
   border: 1px solid transparent;
-  border-radius: 6px;
+  border-radius: var(--mf-radius-sm);
 }
 
 /* The selected row is the target of every control below it, so it is the one
    piece of the list that has to read as "active" from a glance. */
 .mosaic-filter-filters__row--selected {
   border-color: rgba(124, 196, 255, 0.45);
+  border-color: color-mix(in srgb, var(--mf-accent) 45%, transparent);
   background: var(--mf-accent-soft);
 }
 
@@ -578,11 +606,11 @@
   height: 26px;
   padding: 0 6px;
   border: 0;
-  border-radius: 5px;
+  border-radius: var(--mf-radius-xs);
   background: transparent;
   color: var(--mf-text-dim);
   font: inherit;
-  font-size: 11.5px;
+  font-size: 12px;
   text-align: left;
   cursor: pointer;
   transition: color 120ms ease;
@@ -633,11 +661,11 @@
   min-width: 24px;
   padding: 0 5px;
   border: 0;
-  border-radius: 5px;
+  border-radius: var(--mf-radius-xs);
   background: transparent;
   color: var(--mf-text-dim);
   font: inherit;
-  font-size: 10.5px;
+  font-size: 12px;
   font-weight: 600;
   cursor: pointer;
   transition: background 120ms ease, color 120ms ease;
@@ -671,11 +699,11 @@
   margin-top: 3px;
   padding: 0 8px;
   border: 1px dashed var(--mf-line);
-  border-radius: 6px;
+  border-radius: var(--mf-radius-sm);
   background: transparent;
   color: var(--mf-text-dim);
   font: inherit;
-  font-size: 11px;
+  font-size: 12px;
   cursor: pointer;
   transition: border-color 120ms ease, color 120ms ease, background 120ms ease;
 }
@@ -714,11 +742,11 @@
   height: 30px;
   padding: 0 8px;
   border: 1px solid var(--mf-line);
-  border-radius: 7px;
+  border-radius: var(--mf-radius-sm);
   background: rgba(255, 255, 255, 0.04);
   color: var(--mf-text-dim);
   font: inherit;
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 600;
   white-space: nowrap;
   cursor: pointer;
@@ -733,6 +761,7 @@
 .mosaic-filter-switch[aria-pressed="true"] {
   background: var(--mf-accent-soft);
   border-color: rgba(124, 196, 255, 0.5);
+  border-color: color-mix(in srgb, var(--mf-accent) 50%, transparent);
   color: var(--mf-accent);
 }
 
@@ -760,8 +789,11 @@
 
 .mosaic-filter-slider__label {
   flex: none;
-  width: 34px;
-  font-size: 11px;
+  width: 42px;
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--mf-text-dim);
 }
 
@@ -815,9 +847,9 @@
 
 .mosaic-filter-slider__value {
   flex: none;
-  width: 34px;
+  width: 42px;
   text-align: right;
-  font-size: 11px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
   color: var(--mf-text-dim);
 }
@@ -833,8 +865,11 @@
 
 .mosaic-filter-row__label {
   flex: none;
-  width: 34px;
-  font-size: 11px;
+  width: 42px;
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--mf-text-dim);
 }
 
@@ -843,7 +878,7 @@
   flex: 1 1 auto;
   min-width: 0;
   border: 1px solid var(--mf-line);
-  border-radius: 7px;
+  border-radius: var(--mf-radius-sm);
   overflow: hidden;
   background: rgba(255, 255, 255, 0.03);
 }
@@ -858,7 +893,7 @@
   background: transparent;
   color: var(--mf-text-dim);
   font: inherit;
-  font-size: 11px;
+  font-size: 12px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -892,7 +927,7 @@
   height: 24px;
   padding: 0;
   border: 1px solid var(--mf-line);
-  border-radius: 6px;
+  border-radius: var(--mf-radius-sm);
   background: transparent;
   cursor: pointer;
 }
@@ -923,14 +958,13 @@
   height: 26px;
   padding: 0 8px;
   border: 1px solid var(--mf-line);
-  border-radius: 6px;
+  border-radius: var(--mf-radius-sm);
   background: transparent;
   color: var(--mf-text-dim);
   font: inherit;
-  font-size: 11px;
+  font-size: 12px;
+  font-weight: 600;
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
   cursor: pointer;
   transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
 }
@@ -970,9 +1004,11 @@
 /* The panic switch is a different kind of action from "save/reset/shot": it
    leaves the player entirely. Rendering it as a quiet full-width footer keeps
    it available without giving it the same weight as the editing controls. */
+/* The quiet footer action (the panic switch) is still a control and still has
+   to be readable: 44 % white on the panel was 4.2:1, 50 % is 5.0:1. */
 .mosaic-filter-actions__btn--quiet {
   border-color: transparent;
-  color: rgba(255, 255, 255, 0.44);
+  color: rgba(255, 255, 255, 0.5);
 }
 
 .mosaic-filter-actions__btn--quiet:hover:not([disabled]) {
@@ -982,9 +1018,9 @@
 
 /* Quiet status line: last action's result, announced to screen readers. */
 .mosaic-filter-panel__status {
-  min-height: 14px;
+  min-height: 16px;
   margin-top: 8px;
-  font-size: 10.5px;
+  font-size: 12px;
   color: var(--mf-text-dim);
 }
 
@@ -1003,7 +1039,7 @@
   -webkit-backdrop-filter: blur(10px);
   backdrop-filter: blur(10px);
   color: var(--mf-text);
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 600;
   white-space: nowrap;
   opacity: 0;
@@ -1113,6 +1149,33 @@
   .mosaic-filter-actions__btn {
     height: 32px;
   }
+
+  /* The first pass only grew those three; everything else stayed a 22-26px
+     target. All of them are thumbs now. */
+  .mosaic-filter-icon-btn,
+  .mosaic-filter-filters__icon {
+    width: 32px;
+    min-width: 32px;
+    height: 32px;
+  }
+
+  .mosaic-filter-filters__select,
+  .mosaic-filter-filters__add {
+    height: 32px;
+  }
+
+  .mosaic-filter-color {
+    width: 48px;
+    height: 32px;
+  }
+
+  .mosaic-filter-slider {
+    min-height: 32px;
+  }
+
+  .mosaic-filter-actions__btn {
+    min-height: 32px;
+  }
 }
 
 /* Very narrow players (phones in portrait, tight grid panes): keep the panel
@@ -1130,7 +1193,7 @@
 
   .mosaic-filter-row__label,
   .mosaic-filter-slider__label {
-    width: 30px;
+    width: 38px;
   }
 }
 

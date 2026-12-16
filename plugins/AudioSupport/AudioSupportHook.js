@@ -76,13 +76,99 @@ mutation SceneUpdate($input: SceneUpdateInput!) {\
     gql.Do(mutation, updateVariables);
 }
 
+// The scene's tag ids as they are on the server right now, or null when the
+// scene cannot be read.
+function readSceneTagIds(sceneId) {
+    var query = "\
+query FindSceneTags($id: ID!) {\
+  findScene(id: $id) {\
+    id\
+    tags {\
+      id\
+    }\
+  }\
+}";
+    var result = gql.Do(query, { id: sceneId });
+    var scene = result.findScene;
+    if (scene === undefined || scene === null) {
+        return null;
+    }
+    return collectTagIds(scene);
+}
+
+// Add one tag to a scene without clobbering whatever else was written to it.
+//
+// tag_ids is a whole-list replacement: whatever list the mutation carries is
+// the list the scene ends up with. This hook decides a scene is audio from a
+// read taken on the way in, then creates or looks up the tag, then writes - and
+// any tag another Scene.Create.Post hook (or Stash's own auto-tag) added in
+// between would be erased by a list built from that first read. So the tag list
+// is read again immediately before the write and merged: the window shrinks
+// from "two round trips and a tag create" to the single request between this
+// read and the write, and the list only ever grows.
+//
+// knownIds is the list the caller already has. It is used only when the
+// re-read fails, which is the one case where the hook falls back to writing a
+// list it did not just read.
+//
+// Returns "added", "present" (another writer got there first) or "unconfirmed".
+function addTagToScene(sceneId, tagId, knownIds) {
+    var ids = readSceneTagIds(sceneId);
+    var confirmed = true;
+    if (ids === null) {
+        confirmed = false;
+        ids = [];
+        if (knownIds !== undefined && knownIds !== null) {
+            ids = knownIds.slice();
+        }
+    }
+    if (ids.indexOf(tagId) !== -1) {
+        return "present";
+    }
+    ids.push(tagId);
+    tagScene(sceneId, ids);
+    return confirmed ? "added" : "unconfirmed";
+}
+
+// True when the stored AudioMeta already says exactly what would be written.
+//
+// The stored value is a JSON string written by an earlier run (or hand-edited),
+// so key order and whitespace are not ours to rely on: compare the three fields.
+// A write that changes nothing still bumps updated_at in Stash, so skipping it
+// is what keeps a scene's modified time honest.
+function audioMetaMatches(stored, meta) {
+    if (stored === undefined || stored === null || stored === "") {
+        return false;
+    }
+    var parsed;
+    try {
+        parsed = JSON.parse(stored);
+    } catch (err) {
+        return false;
+    }
+    if (parsed === null || typeof parsed !== "object") {
+        return false;
+    }
+    return parsed.audio_codec === meta.audio_codec &&
+        parsed.bit_rate === meta.bit_rate &&
+        parsed.duration === meta.duration;
+}
+
 // Write audio metadata (codec, bit_rate, duration) to custom_fields.AudioMeta.
-function writeAudioMeta(sceneId, primaryFile) {
+// Returns true when a write was sent: an unchanged AudioMeta is left alone.
+function writeAudioMeta(scene) {
+    var sceneId = scene.id;
+    var primaryFile = scene.files[0];
     var meta = {
         audio_codec: primaryFile.audio_codec,
         bit_rate: primaryFile.bit_rate,
         duration: primaryFile.duration
     };
+    var fields = scene.custom_fields;
+    var stored = (fields === undefined || fields === null) ? undefined : fields.AudioMeta;
+    if (audioMetaMatches(stored, meta)) {
+        return false;
+    }
     var metaJson = JSON.stringify(meta);
     var mutation = "\
 mutation SceneUpdate($input: SceneUpdateInput!) {\
@@ -102,6 +188,7 @@ mutation SceneUpdate($input: SceneUpdateInput!) {\
     };
     gql.Do(mutation, updateVariables);
     log.Info("AudioSupport: wrote AudioMeta for scene " + sceneId);
+    return true;
 }
 
 function handleHook() {
@@ -124,6 +211,7 @@ query FindScene($id: ID!) {\
       id\
       name\
     }\
+    custom_fields\
   }\
 }";
 
@@ -145,31 +233,49 @@ query FindScene($id: ID!) {\
     // Check if scene already has the Audio tag
     var existingTagIds = collectTagIds(scene);
     var alreadyTagged = existingTagIds.indexOf(audioTagId) !== -1;
+    var added = false;
 
-    if (!alreadyTagged) {
-        // Add the Audio tag
-        existingTagIds.push(audioTagId);
-        tagScene(sceneId, existingTagIds);
-        log.Info("AudioSupport: tagged scene " + sceneId + " as audio");
-    } else {
+    if (alreadyTagged) {
         log.Info("AudioSupport: scene " + sceneId + " already has Audio tag");
+    } else {
+        // addTagToScene re-reads the tag list just before writing (see there):
+        // this hook's read happened before the tag lookup, so a list built from
+        // it could erase a tag another writer added in the meantime.
+        var outcome = addTagToScene(sceneId, audioTagId, existingTagIds);
+        if (outcome === "added") {
+            added = true;
+            log.Info("AudioSupport: tagged scene " + sceneId + " as audio");
+        } else if (outcome === "present") {
+            log.Info("AudioSupport: scene " + sceneId + " was tagged by another writer while this hook ran");
+        } else {
+            added = true;
+            log.Warn("AudioSupport: scene " + sceneId + " could not be re-read; tagged it from the first read");
+        }
     }
 
-    // Write audio metadata for all audio scenes (even if already tagged)
-    var primaryFile = scene.files[0];
-    writeAudioMeta(sceneId, primaryFile);
-    return { Output: alreadyTagged ? "already tagged" : "tagged" };
+    // Write audio metadata for all audio scenes (even if already tagged). The
+    // write is skipped when the stored AudioMeta already matches.
+    writeAudioMeta(scene);
+    return { Output: added ? "tagged" : "already tagged" };
 }
 
 function handleTagAll() {
     var audioTagId = getOrCreateTag();
     var taggedCount = 0;
+    var alreadyCount = 0;
+    var metaCount = 0;
+    var failedCount = 0;
+    var audioScanned = 0;
+    var scanned = 0;
     var page = 1;
     var perPage = 500;
     var hasMore = true;
+    var total = 0;
 
-    while (hasMore) {
-        var query = "\
+    // sort: "id" is not decoration: this loop writes to the rows it pages
+    // over, and paging on a stable key is the only thing that guarantees no row
+    // is skipped or visited twice (the default order is not documented).
+    var query = "\
 query FindScenes($filter: FindFilterType) {\
   findScenes(filter: $filter) {\
     count\
@@ -186,21 +292,25 @@ query FindScenes($filter: FindFilterType) {\
         id\
         name\
       }\
+      custom_fields\
     }\
   }\
 }";
 
+    while (hasMore) {
         var variables = {
             filter: {
                 per_page: perPage,
-                page: page
+                page: page,
+                sort: "id",
+                direction: "ASC"
             }
         };
 
         var result = gql.Do(query, variables);
         var findScenes = result.findScenes;
         var scenes = findScenes.scenes;
-        var total = findScenes.count;
+        total = findScenes.count;
 
         if (scenes === undefined || scenes === null || scenes.length === 0) {
             hasMore = false;
@@ -210,38 +320,69 @@ query FindScenes($filter: FindFilterType) {\
         for (var i = 0; i < scenes.length; i++) {
             var scene = scenes[i];
             var sceneId = scene.id;
+            scanned++;
 
             if (!isAudioScene(scene)) {
                 continue;
             }
+            audioScanned++;
 
-            // Check if already tagged
-            var existingTagIds = collectTagIds(scene);
-            var alreadyTagged = existingTagIds.indexOf(audioTagId) !== -1;
+            // One scene that cannot be written must not end the run: the rest
+            // of the page - and of the library - still gets its chance, and the
+            // count of failures comes back in the summary.
+            try {
+                var existingTagIds = collectTagIds(scene);
+                var alreadyTagged = existingTagIds.indexOf(audioTagId) !== -1;
 
-            if (!alreadyTagged) {
-                // Tag the scene
-                existingTagIds.push(audioTagId);
-                tagScene(sceneId, existingTagIds);
-                taggedCount++;
-                log.Info("AudioSupport: processing scene " + (taggedCount) + " of " + total);
+                if (alreadyTagged) {
+                    alreadyCount++;
+                } else {
+                    // Re-reads the tag list and merges, so a tag another writer
+                    // added while this task ran is not erased (see addTagToScene).
+                    var outcome = addTagToScene(sceneId, audioTagId, existingTagIds);
+                    if (outcome === "present") {
+                        alreadyCount++;
+                    } else {
+                        taggedCount++;
+                    }
+                }
+
+                // Only written when it differs: an unchanged AudioMeta would
+                // still bump updated_at.
+                if (writeAudioMeta(scene)) {
+                    metaCount++;
+                }
+            } catch (err) {
+                failedCount++;
+                log.Error("AudioSupport: scene " + sceneId + " failed: " + err.toString());
             }
-
-            // Write audio metadata for all audio scenes (even if already tagged)
-            var primaryFile = scene.files[0];
-            writeAudioMeta(sceneId, primaryFile);
         }
 
-        // Check if we've processed all pages
-        if (scenes.length < perPage) {
+        if (total > 0) {
+            log.Progress(Math.min(scanned / total, 1));
+            log.Info("AudioSupport: scanned " + scanned + " of " + total + " scene(s); tagged " + taggedCount + ", already tagged " + alreadyCount + ", failed " + failedCount);
+        }
+
+        // Check if we've processed all pages. The count ends the loop one page
+        // early when it is known: a page that wrote to its own rows can come
+        // back short even though more rows follow.
+        if (total > 0 && scanned >= total) {
+            hasMore = false;
+        } else if (scenes.length < perPage) {
             hasMore = false;
         } else {
             page++;
         }
     }
 
-    log.Info("AudioSupport: tagged " + taggedCount + " scenes total");
-    return { Output: "tagged " + taggedCount + " scenes" };
+    var summary = "tagged " + taggedCount + " scene(s), " + alreadyCount + " already tagged, " +
+        "wrote AudioMeta for " + metaCount + " scene(s), " + failedCount + " failed" +
+        " (" + audioScanned + " audio scene(s) of " + scanned + " scanned)";
+    log.Info("AudioSupport: " + summary);
+    if (failedCount > 0) {
+        log.Warn("AudioSupport: " + failedCount + " scene(s) could not be written - run 'Tag all audio scenes' again to pick them up");
+    }
+    return { Output: summary };
 }
 
 function getOrCreateTag() {
@@ -399,7 +540,9 @@ function collectVideoSceneIds(tagId) {
 
     while (more) {
         var result = gql.Do(GENERATE_SCENES_QUERY, {
-            filter: { per_page: GENERATE_SCENE_PAGE_SIZE, page: page },
+            // Pinned order: the collector reads page by page and the task
+            // writes tags right after, so the pages have to be a stable slice.
+            filter: { per_page: GENERATE_SCENE_PAGE_SIZE, page: page, sort: "id", direction: "ASC" },
             scene_filter: {
                 tags: { value: [tagId], modifier: "EXCLUDES" }
             }
@@ -476,10 +619,12 @@ function tagUntaggedAudio(entries, tagId) {
 
     var tagged = 0;
     for (var i = 0; i < limit; i++) {
-        var ids = entries[i].tagIds.slice();
-        ids.push(tagId);
-        tagScene(entries[i].id, ids);
-        tagged++;
+        // Same merge as the hook path: the tag list is re-read just before the
+        // write so a tag another writer added is not erased.
+        var outcome = addTagToScene(entries[i].id, tagId, entries[i].tagIds);
+        if (outcome !== "present") {
+            tagged++;
+        }
     }
 
     if (tagged > 0) {
@@ -681,7 +826,9 @@ query FindScenes($filter: FindFilterType) {\
     }\
   }\
 }";
-        var result = gql.Do(query, { filter: { per_page: perPage, page: page } });
+        // Pinned order: this loop removes custom fields from the rows it is
+        // paging over, and an undocumented default order is not a guarantee.
+        var result = gql.Do(query, { filter: { per_page: perPage, page: page, sort: "id", direction: "ASC" } });
         var findScenes = result.findScenes;
         var scenes = findScenes.scenes;
         total = findScenes.count;

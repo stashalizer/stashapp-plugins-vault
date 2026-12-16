@@ -1,43 +1,76 @@
+/*
+ * QuestingAdventurerSettings — settings page styling.
+ *
+ * Same rules as every other settings page in this repo:
+ *   - the host owns the palette: colours come from Carbon Arc's tokens, then
+ *     Bootstrap 5's --bs-*, then a literal that suits the stock dark UI;
+ *   - the host owns the type: `font-family: inherit`, and every size is in px
+ *     so a rem-based root (14px under some Stash themes, 16px under others)
+ *     cannot rescale the page, and em inside em cannot compound;
+ *   - one focus ring, drawn on :focus-visible only;
+ *   - hover states live behind `@media (hover: hover) and (pointer: fine)` so
+ *     a touch screen does not keep them stuck on the last thing tapped;
+ *   - interactive controls are at least 24px, 32px on a coarse pointer.
+ */
+
 .questing-adventurer-settings {
+  --qa-set-accent: var(--ca-arc, var(--bs-primary, #93b8e0));
+  --qa-set-text: var(--bs-body-color, #f1f5f9);
+  --qa-set-muted: var(--bs-secondary-color, #a7b1bd);
+  --qa-set-line: var(--bs-border-color, rgba(128, 128, 128, 0.35));
+  --qa-set-surface: var(--bs-tertiary-bg, rgba(255, 255, 255, 0.05));
+  --qa-set-surface-2: var(--bs-secondary-bg, rgba(255, 255, 255, 0.12));
+  --qa-set-danger: var(--bs-danger, #ff9d9d);
+  --qa-set-warn: var(--bs-warning, #f2c97b);
+  --qa-set-ok: var(--bs-success, #8fe0a0);
+
   max-width: 800px;
   margin: 0 auto;
-  padding: 1.5rem 1rem;
-  color: #fff;
-  font-family: sans-serif;
+  padding: 24px 16px;
+  color: var(--qa-set-text);
+  font-family: inherit;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+/* One ring for every control on the page. */
+.questing-adventurer-settings :focus-visible {
+  outline: 2px solid var(--qa-set-accent);
+  outline-offset: 2px;
 }
 
 .questing-adventurer-settings__header {
-  font-size: 1.75rem;
+  font-size: 24px;
   font-weight: bold;
-  margin: 0 0 1rem 0;
+  margin: 0 0 16px 0;
 }
 
 .questing-adventurer-settings__body {
   display: flex;
   flex-direction: column;
-  gap: 1rem;
+  gap: 16px;
 }
 
 .questing-adventurer-settings__section {
   display: flex;
   flex-direction: column;
-  gap: 0.4rem;
+  gap: 6px;
 }
 
 .questing-adventurer-settings__section-header {
-  font-size: 1.1rem;
+  font-size: 17px;
   font-weight: 600;
   margin: 0;
-  padding-bottom: 0.25rem;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--qa-set-line);
 }
 
 .questing-adventurer-settings__move-library-item {
   display: flex;
   align-items: center;
-  gap: 0.5rem;
-  padding: 0.25rem 0;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+  gap: 8px;
+  padding: 4px 0;
+  border-bottom: 1px solid var(--qa-set-line);
 }
 
 .questing-adventurer-settings__move-library-text {
@@ -49,14 +82,10 @@
   word-break: break-word;
 }
 
-.questing-adventurer-settings__move-library-text:hover {
-  background: rgba(255, 255, 255, 0.1);
-}
-
 .questing-adventurer-settings__move-references {
   flex: 0 1 auto;
-  font-size: 0.85rem;
-  color: rgba(255, 255, 255, 0.6);
+  font-size: 12px;
+  color: var(--qa-set-muted);
   font-style: italic;
   max-width: 50%;
   overflow: hidden;
@@ -65,7 +94,7 @@
 }
 
 .questing-adventurer-settings__move-references em {
-  color: rgba(255, 255, 255, 0.4);
+  color: var(--qa-set-muted);
   font-style: italic;
 }
 
@@ -73,8 +102,8 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 0.25rem;
-  margin-top: 0.5rem;
+  gap: 4px;
+  margin-top: 8px;
 }
 
 .questing-adventurer-settings__trigger-name {
@@ -86,14 +115,10 @@
   flex: 1 1 auto;
 }
 
-.questing-adventurer-settings__trigger-name:hover {
-  background: rgba(255, 255, 255, 0.1);
-}
-
 .questing-adventurer-settings__move {
   display: flex;
   align-items: center;
-  gap: 0.25rem;
+  gap: 4px;
   width: 100%;
 }
 
@@ -109,10 +134,6 @@
   flex: 1 1 auto;
 }
 
-.questing-adventurer-settings__move-text:hover {
-  background: rgba(255, 255, 255, 0.1);
-}
-
 .questing-adventurer-settings__controls {
   display: inline-flex;
   gap: 4px;
@@ -120,10 +141,17 @@
   margin-left: 8px;
 }
 
+/* Icon controls: 24px minimum so a pointer can hit them; 32px on touch.
+   The glyph is 14px, so the box is what gives the target its size. */
 .questing-adventurer-settings__controls button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  min-height: 24px;
   background: transparent;
-  border: none;
-  color: #fff;
+  border: 1px solid transparent;
+  color: var(--qa-set-text);
   cursor: pointer;
   font-size: 14px;
   padding: 0 4px;
@@ -131,42 +159,36 @@
   line-height: 1;
 }
 
-.questing-adventurer-settings__controls button:hover {
-  background: rgba(255, 255, 255, 0.15);
-}
-
-.questing-adventurer-settings__delete-btn:hover {
-  color: #ff6b6b;
-  background: rgba(255, 0, 0, 0.1);
+.questing-adventurer-settings__delete-btn {
+  color: var(--qa-set-danger);
 }
 
 .questing-adventurer-settings__active-btn {
-  color: #8eff8e;
+  /* Active is not colour-only: the glyph (● / ○) plus a solid border and the
+     weight carry the state for a colour-blind user on a monochrome theme. */
+  color: var(--qa-set-ok);
+  border: 1px solid currentColor;
+  font-weight: 700;
 }
 
-.questing-adventurer-settings__active-btn:hover {
-  color: #b6ffb6;
-  background: rgba(80, 220, 100, 0.18);
+.questing-adventurer-settings__active-btn[aria-pressed="true"] {
+  border-color: var(--qa-set-ok);
 }
 
 .questing-adventurer-settings__inactive-btn {
-  color: rgba(255, 255, 255, 0.45);
-}
-
-.questing-adventurer-settings__inactive-btn:hover {
-  color: rgba(255, 255, 255, 0.75);
-  background: rgba(255, 255, 255, 0.1);
+  color: var(--qa-set-muted);
+  border: 1px solid transparent;
 }
 
 .questing-adventurer-settings__controls button[disabled] {
-  opacity: 0.3;
+  opacity: 0.4;
   cursor: not-allowed;
 }
 
 .questing-adventurer-settings__empty {
-  color: rgba(255, 255, 255, 0.6);
+  color: var(--qa-set-muted);
   font-style: italic;
-  padding: 0.5rem 0;
+  padding: 8px 0;
 }
 
 .questing-adventurer-settings__footer {
@@ -174,53 +196,49 @@
   gap: 6px;
   flex-wrap: wrap;
   align-items: center;
-  margin-top: 1rem;
+  margin-top: 16px;
 }
 
 .questing-adventurer-settings__input {
   flex: 1 1 100%;
+  min-height: 32px;
   padding: 6px 8px;
   border-radius: 3px;
-  border: 1px solid rgba(255, 255, 255, 0.3);
-  background: rgba(0, 0, 0, 0.4);
-  color: #fff;
+  border: 1px solid var(--qa-set-line);
+  background: var(--qa-set-surface);
+  color: var(--qa-set-text);
   font-size: 14px;
-  font-family: sans-serif;
-}
-
-.questing-adventurer-settings__input::placeholder {
-  color: rgba(255, 255, 255, 0.5);
+  font-family: inherit;
+  box-sizing: border-box;
 }
 
 .questing-adventurer-settings__footer button {
   flex: 1;
+  min-height: 32px;
   padding: 6px 10px;
-  background: rgba(255, 255, 255, 0.15);
-  border: none;
+  background: var(--qa-set-surface-2);
+  border: 1px solid var(--qa-set-line);
   border-radius: 3px;
-  color: #fff;
+  color: var(--qa-set-text);
   cursor: pointer;
   font-size: 13px;
-  font-family: sans-serif;
-}
-
-.questing-adventurer-settings__footer button:hover {
-  background: rgba(255, 255, 255, 0.25);
+  font-family: inherit;
 }
 
 .questing-adventurer-settings__footer button[disabled] {
-  opacity: 0.4;
+  opacity: 0.45;
   cursor: not-allowed;
 }
 
 .questing-adventurer-settings__edit-input {
-  background: rgba(0, 0, 0, 0.8);
-  color: #fff;
-  border: 1px solid rgba(255, 255, 255, 0.4);
+  background: var(--qa-set-surface);
+  color: var(--qa-set-text);
+  border: 1px solid var(--qa-set-accent);
   border-radius: 3px;
   padding: 2px 4px;
+  min-height: 28px;
   font-size: 14px;
-  font-family: sans-serif;
+  font-family: inherit;
   width: 100%;
   box-sizing: border-box;
 }
@@ -234,14 +252,14 @@
 .questing-adventurer-settings__deal {
   margin: 12px 0;
   padding: 12px;
-  border: 1px solid var(--bs-border-color, rgba(128, 128, 128, 0.3));
+  border: 1px solid var(--qa-set-line);
   border-radius: 6px;
 }
 
 .questing-adventurer-settings__deal-hint,
 .questing-adventurer-settings__deal-message {
-  opacity: 0.8;
-  font-size: 0.9em;
+  color: var(--qa-set-muted);
+  font-size: 12px;
 }
 
 .questing-adventurer-settings__deal-row {
@@ -259,7 +277,8 @@
 .questing-adventurer-settings__deal-draw {
   margin-top: 8px;
   padding: 8px 16px;
-  font-size: 1rem;
+  min-height: 32px;
+  font-size: 15px;
 }
 
 /* Scene/marker tag pools */
@@ -274,8 +293,8 @@
   display: flex;
   flex-direction: column;
   gap: 3px;
-  font-size: 0.82em;
-  opacity: 0.9;
+  font-size: 12px;
+  color: var(--qa-set-muted);
 }
 
 /* Playback triggers: scene + marker → trigger + move bindings. */
@@ -286,9 +305,10 @@
   gap: 6px;
   margin: 2px 12px 8px;
   padding: 8px 10px 9px;
-  border: 1px solid rgba(147, 184, 224, 0.18);
+  border: 1px solid var(--qa-set-line);
+  border-left: 2px solid var(--qa-set-accent);
   border-radius: 8px;
-  background: rgba(147, 184, 224, 0.06);
+  background: var(--qa-set-surface);
 }
 
 .questing-adventurer-settings__auto-head {
@@ -296,19 +316,19 @@
   flex-wrap: wrap;
   align-items: baseline;
   gap: 4px 10px;
-  font-size: 0.82em;
+  font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.04em;
   text-transform: uppercase;
-  opacity: 0.85;
+  color: var(--qa-set-muted);
 }
 
 .questing-adventurer-settings__auto-hint {
-  font-size: 0.92em;
+  font-size: 12px;
   font-weight: 400;
   letter-spacing: 0;
   text-transform: none;
-  opacity: 0.7;
+  color: var(--qa-set-muted);
 }
 
 .questing-adventurer-settings__auto-rule {
@@ -317,13 +337,13 @@
   gap: 6px;
   align-items: center;
   padding: 4px 0;
-  border-top: 1px solid rgba(255, 255, 255, 0.07);
+  border-top: 1px solid var(--qa-set-line);
 }
 
 .questing-adventurer-settings__auto-scene {
   overflow: hidden;
-  font-size: 0.85em;
-  color: rgba(147, 184, 224, 0.95);
+  font-size: 12px;
+  color: var(--qa-set-accent);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -333,12 +353,14 @@
   min-width: 0;
   height: 28px;
   padding: 0 6px;
-  border: 1px solid rgba(255, 255, 255, 0.16);
+  border: 1px solid var(--qa-set-line);
   border-radius: 5px;
-  background: rgba(0, 0, 0, 0.28);
+  background: var(--qa-set-surface);
   color: inherit;
   font: inherit;
-  font-size: 0.85em;
+  /* Control text keeps 13px (it was 0.85em of the browser default, ~13.6px):
+     12px is the floor, not the default, for a field the user types in. */
+  font-size: 13px;
 }
 
 .questing-adventurer-settings__auto-add {
@@ -354,19 +376,23 @@
 
 .questing-adventurer-settings__auto-add-btn,
 .questing-adventurer-settings__auto-remove {
-  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 28px;
+  min-width: 28px;
   padding: 0 9px;
-  border: 1px solid rgba(255, 255, 255, 0.16);
+  border: 1px solid var(--qa-set-line);
   border-radius: 5px;
-  background: rgba(255, 255, 255, 0.06);
+  background: var(--qa-set-surface);
   color: inherit;
   font: inherit;
-  font-size: 0.82em;
+  font-size: 12px;
   cursor: pointer;
 }
 
 .questing-adventurer-settings__auto-add-btn:disabled {
-  opacity: 0.45;
+  opacity: 0.5;
   cursor: not-allowed;
 }
 
@@ -379,8 +405,8 @@
   display: inline-flex;
   gap: 4px;
   align-items: center;
-  font-size: 0.8em;
-  opacity: 0.85;
+  font-size: 12px;
+  color: var(--qa-set-muted);
   white-space: nowrap;
 }
 
@@ -389,9 +415,9 @@
    picker takes the place of the scene label. */
 .questing-adventurer-settings__section-hint {
   margin: -2px 0 2px;
-  font-size: 0.85em;
+  font-size: 12px;
   line-height: 1.4;
-  opacity: 0.7;
+  color: var(--qa-set-muted);
 }
 
 .questing-adventurer-settings__tag-binding {
@@ -400,18 +426,18 @@
   gap: 6px;
   align-items: center;
   padding: 5px 0;
-  border-top: 1px solid rgba(255, 255, 255, 0.07);
+  border-top: 1px solid var(--qa-set-line);
 }
 
 .questing-adventurer-settings__tag-binding--invalid {
   margin-left: -10px;
   padding-left: 8px;
-  border-left: 2px solid rgba(255, 207, 122, 0.7);
+  border-left: 3px solid var(--qa-set-warn);
 }
 
 .questing-adventurer-settings__tag-binding-picker {
   min-width: 0;
-  font-size: 0.85em;
+  font-size: 13px;
 }
 
 /* The tag picker is a react-select wrapper; it has no intrinsic width, so
@@ -425,8 +451,8 @@
 .questing-adventurer-settings__tag-binding-id {
   min-width: 0;
   overflow: hidden;
-  font-size: 0.85em;
-  color: rgba(147, 184, 224, 0.95);
+  font-size: 13px;
+  color: var(--qa-set-accent);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -436,10 +462,9 @@
    still fires and the message says what is missing. */
 .questing-adventurer-settings__tag-binding-warning {
   grid-column: 1 / -1;
-  font-size: 0.8em;
+  font-size: 12px;
   line-height: 1.35;
-  color: #ffcf7a;
-  opacity: 0.95;
+  color: var(--qa-set-warn);
 }
 
 .questing-adventurer-settings__tag-binding-add {
@@ -451,19 +476,69 @@
 }
 
 .questing-adventurer-settings__tag-binding-add-label {
-  font-size: 0.8em;
+  font-size: 11px;
   letter-spacing: 0.04em;
   text-transform: uppercase;
-  opacity: 0.7;
+  color: var(--qa-set-muted);
 }
 
 .questing-adventurer-settings__tag-binding-add-picker {
   flex: 1 1 220px;
   min-width: 0;
-  font-size: 0.85em;
+  font-size: 13px;
 }
 
-@media (max-width: 640px) {
+/* Load failure state: the editor is withheld until a read succeeds, so the
+   alert and Retry button are the whole page. */
+.questing-adventurer-settings__error {
+  margin: 0 0 16px 0;
+  padding: 10px 12px;
+  border: 1px solid var(--qa-set-danger);
+  border-radius: 4px;
+  background: var(--qa-set-surface);
+  color: var(--qa-set-danger);
+}
+
+.questing-adventurer-settings__error-retry {
+  min-height: 32px;
+  padding: 6px 14px;
+  background: var(--qa-set-surface-2);
+  border: 1px solid var(--qa-set-line);
+  border-radius: 3px;
+  color: var(--qa-set-text);
+  cursor: pointer;
+  font: inherit;
+  font-size: 13px;
+}
+
+/* Save feedback under the page title: a one-line status while a write is in
+   flight and after it lands, or the error box plus its Retry (reuses the
+   load-error button shape). */
+.questing-adventurer-settings__save-status {
+  margin: 0 0 12px 0;
+  font-size: 13px;
+  color: var(--qa-set-muted);
+}
+
+.questing-adventurer-settings__save-error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.questing-adventurer-settings__save-error .questing-adventurer-settings__error {
+  margin: 0;
+  flex: 1 1 320px;
+}
+
+/* --- Narrow --------------------------------------------------------------- */
+
+/* 760px: the point where the auto-rule and tag-binding grids (5 and 4 columns)
+   can no longer hold their minimums. It was 640px, which left 640-760 squeezed
+   between the two layouts. */
+@media (max-width: 760px) {
   .questing-adventurer-settings__auto-rule {
     grid-template-columns: 1fr 1fr;
   }
@@ -481,33 +556,72 @@
   }
 }
 
-/* Load failure state: the editor is withheld until a read succeeds, so the
-   alert and Retry button are the whole page. */
-.questing-adventurer-settings__error {
-  margin: 0 0 1rem 0;
-  padding: 10px 12px;
-  border: 1px solid rgba(255, 157, 157, 0.45);
-  border-radius: 4px;
-  background: rgba(255, 90, 90, 0.16);
-  color: #ff9d9d;
+/* --- Touch ---------------------------------------------------------------- */
+
+@media (pointer: coarse) {
+  .questing-adventurer-settings__controls button {
+    min-width: 32px;
+    min-height: 32px;
+  }
+
+  .questing-adventurer-settings__auto-add-btn,
+  .questing-adventurer-settings__auto-remove {
+    min-height: 32px;
+  }
+
+  .questing-adventurer-settings__footer button,
+  .questing-adventurer-settings__input,
+  .questing-adventurer-settings__error-retry {
+    min-height: 36px;
+  }
+
+  .questing-adventurer-settings__auto-select,
+  .questing-adventurer-settings__auto-input {
+    height: 32px;
+  }
 }
 
-.questing-adventurer-settings__error-retry {
-  padding: 6px 14px;
-  background: rgba(255, 255, 255, 0.15);
-  border: none;
-  border-radius: 3px;
-  color: #fff;
-  cursor: pointer;
-  font: inherit;
-  font-size: 13px;
+/* --- Hover ---------------------------------------------------------------- */
+
+@media (hover: hover) and (pointer: fine) {
+  .questing-adventurer-settings__move-library-text:hover,
+  .questing-adventurer-settings__trigger-name:hover,
+  .questing-adventurer-settings__move-text:hover {
+    background: var(--qa-set-surface-2);
+  }
+
+  .questing-adventurer-settings__controls button:hover {
+    background: var(--qa-set-surface-2);
+  }
+
+  .questing-adventurer-settings__delete-btn:hover {
+    color: var(--qa-set-danger);
+    border-color: var(--qa-set-danger);
+    background: var(--qa-set-surface);
+  }
+
+  .questing-adventurer-settings__active-btn:hover {
+    background: var(--qa-set-surface-2);
+  }
+
+  .questing-adventurer-settings__inactive-btn:hover {
+    color: var(--qa-set-text);
+    background: var(--qa-set-surface);
+  }
+
+  .questing-adventurer-settings__footer button:hover:not([disabled]),
+  .questing-adventurer-settings__error-retry:hover {
+    background: var(--qa-set-surface-2);
+    border-color: var(--qa-set-accent);
+  }
 }
 
-.questing-adventurer-settings__error-retry:hover {
-  background: rgba(255, 255, 255, 0.25);
-}
+/* --- Reduced motion -------------------------------------------------------- */
 
-.questing-adventurer-settings__error-retry:focus-visible {
-  outline: 2px solid #93b8e0;
-  outline-offset: 2px;
+@media (prefers-reduced-motion: reduce) {
+  .questing-adventurer-settings,
+  .questing-adventurer-settings * {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
 }

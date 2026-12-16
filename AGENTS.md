@@ -194,6 +194,18 @@ AGENTS.md                   # architecture + conventions (this file)
   `ExternalLinkButtons` patch — enough to prove the original renderer still
   receives the leftover URLs and that one URL produces a link while several
   produce a dropdown. It proves nothing about CSS or icon loading.
+- **Coexistence has two parts (2026-12-16 Batch 2).**
+  `plugin-coexistence.test.mjs` Part 1 loads ExternalLinkGroups with Carbon Arc
+  and asserts the route/Tools patches, StringSetting pass-through, disjoint
+  config keys and `.elg-*` stylesheet scoping. Part 2 loads six real settings
+  scripts in manifest order into one sandbox and asserts the shared
+  `SettingsToolsSection` chain yields one `data-plugin-tools` group with the
+  five launcher rows plus SceneRotation's own control row on both Stash render
+  passes without duplicating; it also checks the player overlay roots and
+  z-index ladder (AudioSupport 20 > MosaicFilter 11 > SceneRotation/Questing
+  Adventurer 10) and that SceneRotation's bottom-left overlay default cannot sit
+  on QuestingAdventurer's top-right panel. Hooks/components are stubbed, so
+  Part 2 proves wiring and geometry constants, not rendering.
 - **QuestingAdventurer's tag bindings get the shared-module treatment.**
   `questing-adventurer-tag-bindings.test.mjs` exercises
   `QuestingAdventurerShared.js` (normalization, scene resolution, problem
@@ -407,19 +419,47 @@ AGENTS.md                   # architecture + conventions (this file)
     `saveTriggersNow` both carry it. `tests/questing-adventurer-tag-bindings.test.mjs`
     asserts that in the source; the failure mode is silently deleting every
     binding the first time the overlay saves.
-  - `saveTriggersNow` falls back to the **stored** `triggers`/`moves` when
-    `latestTriggers`/`latestMoves` are still null. Without that, adding a tag
-    binding as the first action on the settings page wrote an empty trigger
-    list, because the save ran before any trigger edit had populated them.
+  - **Only edited lists are written (0.16.4).** `saveTriggersNow` first reads
+    the stored config, then `listsForSave(stored, fallback)` takes
+    `latestTriggers`/`latestMoves`/`latestTagBindings` **only for the lists
+    `editedLists` marks as touched by this page** and the freshly read `stored`
+    values for the rest; unknown stored keys are preserved. `saveHardware` uses
+    the same merge, and the Suite Data conflict callback merges the same way.
+    After a successful save the three snapshots are refreshed and the flags
+    cleared. This is what stops a stale settings snapshot from overwriting an
+    overlay change; the old "fall back to stored when latest is null" branch is
+    gone because the stored value is now the base case.
+  - **Save feedback is visible (0.16.4).** Module-level `saveStatus`
+    (`idle`/`saving`/`saved`/`error`) is broadcast through
+    `subscribeSaveStatus`; the page renders a `role="status"` line ("Saving…" /
+    "Saved at HH:MM:SS") and, on failure, a `role="alert"` message with a
+    "Retry save" button that re-runs `saveTriggersNow()` with the same snapshot.
+    Inline edits use `beginEdit`/`cancelEdit` + `editCancelledRef`, so Escape's
+    blur never commits the cancelled text.
+  - **Detach is not delete (0.16.4).** The overlay's and settings' attached-move
+    ✕ is "Detach from {trigger}" (`dataset.action = "detach-move"`,
+    `data-trigger-id`); `detachMove(moveId, triggerId)` removes the move from
+    **that** trigger only. Removing the last move sets the trigger inactive and
+    announces it; the row shows an "inactive" pill and keeps its add-move button
+    and Manual selection path. Only the Move Library's × deletes a move from the
+    library (with a confirm that says how many triggers it detaches from).
 - **Partner deal.** The settings page creates an 8-character, 10-minute,
   single-use code and a `?deal=` link. The partner must be signed in to the same
   Stash instance. The draw only activates an inactive trigger; it does not edit
   the move library.
-- **Hardware bridge.** `hardware` config is opt-in and disabled by default.
-  A completed move opens a short-lived local WebSocket to Intiface and sends one
-  ScalarCmd, then StopDeviceCmd. No hardware data is persisted. Treat this as
-  experimental; browser mixed-content rules can block `ws://localhost` from an
-  HTTPS Stash origin.
+- **Hardware bridge (0.16.4: one connection, bounded timers).** `hardware`
+  config is opt-in and disabled by default. Completed moves reuse a module-level
+  `hwSocket`/`hwDeviceIndex` (only one `new WebSocket(` in the overlay): a ready
+  socket sends `ScalarCmd` directly without a handshake/scan, an in-flight
+  handshake is not duplicated, and `DeviceAdded` caches the device index. The
+  5 s watchdog and the duration `StopDeviceCmd` timer are clearable
+  (`clearHardwareTimers`); failures close the socket, bump `hwEpoch` so late
+  events are ignored, and back off 2 s doubling to 30 s, reset on success.
+  `teardownHardware()` runs on `pagehide` and when the stored hardware block is
+  removed or its URL/`enabled` changes. No hardware data is persisted. Treat the
+  bridge as experimental; browser mixed-content rules can still block
+  `ws://localhost` from an HTTPS Stash origin, and the settings page's
+  "Test connection" remains a one-shot socket.
 - **Settings migrations.** Both surfaces preserve `sceneTagIds`,
   `markerTagIds`, and `hardware` when saving; new triggers initialize the tag
   pools to empty arrays.
@@ -429,11 +469,23 @@ AGENTS.md                   # architecture + conventions (this file)
   - **Reward** picks a random **active** trigger that still has attached moves → removes a random attached move. If the trigger ends with zero attached moves, it is set `active: false`.
 - **Manual controls** (`showManualControls`, ➕-adjacent toggle): reveals a "Library" section between the active list and the footer — the fine-grained counterpart to the random Penalty/Reward buttons. It has an **Activate Trigger** list (single-click ▶, allowed even with zero attached moves, because manual activation is explicit user intent rather than Penalty's atomic activate+attach) and an **Attach Move to Trigger** list capped at `MAX_MOVE_ATTACHMENTS` (2) per move; attaching to an inactive trigger also activates it, mirroring Penalty.
 - **Screen-reader announcements** go to one shared `aria-live="polite"` div mounted on `document.body` (outside the panel, so it survives `render()` after drag/drop or penalty/reward). Both surfaces append to it.
+- **Quest Log writes are cheap and only when changed (0.16.5).**
+  `snapshotQuestLog()` copies only the current session (object + events array)
+  and shares every finished session by reference; `trimQuestLog()` trims only
+  the current session. `logRevision`/`logSavedRevision` let `flushQuestLogSave()`
+  return before `saveKey` when no event/session/end happened since the last
+  save — a pure browse costs no write, and a failed save leaves the baseline so
+  the next flush retries. Storage shape (schema 2, 200 sessions × 2000 events),
+  whole-run trimming, conflict merge by session id and legacy upgrade are
+  unchanged; do not add a path that pushes events into a finished session or the
+  shared-reference snapshot and the single-session trim stop being safe.
+  Tests: `tests/questing-adventurer-visual.test.mjs`.
 - **Overlay shows only active triggers** and their attached moves (resolved from the global library by id). The collapsed chip is a real `<button type="button">` (since 0.16.2) holding three spans — icon, label, count pill — reading `🗺️ Triggers (N)` where N is the number of active triggers; it carries `aria-expanded="false"`, `aria-controls="questing-adventurer-panel"` and an `aria-label` that says the same thing for screen readers. Do not turn it back into a `div`: a pointer-only chip is a keyboard dead end, and the first-load default collapses when no trigger is active. `startPanelDrag` must keep exempting `.questing-adventurer-panel__chip` from its "ignore buttons" guard, or the now-button chip stops being draggable.
 - **Opacity has a legibility floor.** `MIN_OPACITY = 0.68` and `DEFAULT_OPACITY = 0.72` in `QuestingAdventurer.js`, mirrored in `QuestingAdventurerSettings.js` so a settings save cannot write the old 0.6 back. Stored values below 0.68 are clamped on load and on slider input. At the floor, over a pure white frame, the panel tint composites to ~#5a5c60; `--qa-text-2` 0.86 is 4.95:1 and `--qa-text-3` 0.92 is 5.39:1, while the old 0.6 / 0.52 pair was 2.41:1. `tests/questing-adventurer-accessibility.test.mjs` recomputes all three tiers from the CSS tokens and fails if either the floor or an alpha drops below 4.5:1.
 - **`render()` preserves focus and scroll.** Before `clearChildren(panel)` it snapshots `panel.scrollTop`, the list scroll and — only when the focused element is inside the panel — the focused control's `data-action`/`data-id`/trigger/move identity; after rebuilding it restores both and focuses the equivalent control with `preventScroll`. New row buttons (Rename, Move up/down) rely on that data identity; if a disabled boundary button lost focus the restore falls back to the opposite direction or the row's Rename button, and a deleted row falls back to the panel (`tabindex="-1"`), never `document.body`. Collapsing focuses the chip and expanding focuses the first usable control; first load never steals page focus. Do not add a new control without a stable data identity.
 - **Rename and reorder are keyboard-reachable.** Each trigger and attached move row has explicit Rename (`✎`, enters the same `editingId` flow as double-click) and Move up/down buttons (`keyboardReorder` computes the visible-order `beforeId` and reuses `reorder()`); the drag handle stays for pointer users. Double-click remains a shortcut, never the only path.
-- **Overlay visual system** (see `QuestingAdventurer.css` header comment): every surface, radius and text colour comes from the `--qa-*` token block on `.questing-adventurer-panel`. Hierarchy is one repeated device — a 10px uppercase micro-label (`TRIGGERS`, `QUEST LOG`, `MANUAL SELECTION`, `PROMPT`) over 13–15px content. Row text scales with `cqi` + `clamp()` off the panel's own width, so a dragged-wider panel enlarges text instead of stranding it. Do not add a second heading style or hardcode a colour that exists as a token.
+- **Overlay visual system** (see `QuestingAdventurer.css` header comment): every surface, radius and text colour comes from the `--qa-*` token block on `.questing-adventurer-panel`. Hierarchy is one repeated device — an 11px uppercase micro-label (`TRIGGERS`, `QUEST LOG`, `MANUAL SELECTION`, `PROMPT`) over 12–15px content; body text never goes below 12px and only micro-labels/badges use 11px. Row text scales with `cqi` + `clamp()` off the panel's own width, so a dragged-wider panel enlarges text instead of stranding it. Do not add a second heading style or hardcode a colour that exists as a token. `.questing-adventurer-panel` is declared once at the top (sizes, `overflow-x: hidden; overflow-y: auto`, `container-type: inline-size`); the only later `.questing-adventurer-panel` blocks are the `@supports (backdrop-filter)` feature block and the coarse `--qa-ctl` token override, and the collapsed override must stay after the base rule. Every focus ring is the single `.questing-adventurer-panel :focus-visible { outline: 2px solid var(--qa-focus); outline-offset: 2px }` (`--qa-focus: var(--ca-arc, var(--qa-accent))`); the only `outline: none` is the programmatically-focused panel container itself. All 26 `:hover` rules live in one `@media (hover: hover) and (pointer: fine)` block at the end of the file (mixed `:focus-within`/`:focus-visible` selectors stay outside) — add new hovers there. Complete buttons are ≥24px (32px coarse), pickers 24px.
+- **Settings page visual contract (0.16.5).** `QuestingAdventurerSettings.css` keeps its class names but reads `--qa-set-*` tokens with `--ca-*` → `--bs-*` → literal fallbacks, uses `font-family: inherit`, a px scale only (24 / 17 / 15 / 14 / 13 / 12 / 11 micro; no rem/em font sizes), one `:focus-visible` ring, hover-gated rules, a 760px breakpoint, coarse targets 32/36px, `prefers-reduced-motion`, and active/inactive buttons distinguished by border + weight + glyph, not colour alone.
 - **Dynamic default collapsed**: on first load (no stored `collapsed`), the overlay is expanded if there are active triggers and collapsed otherwise. After the user manually toggles, the stored value is used. The chip is keyboard-reachable, so this default is no longer a dead end.
 - **Header controls**: micro-label `TRIGGERS` + active-count pill (hidden by a `@container` rule below 320px so the controls never crowd), the `Penalty` and `Reward` buttons, the `+` add-toggle (`showAddControls: bool` — reveals the Add Trigger / Add Move footer which is hidden by default), opacity slider (hover-reveal), ✕ close. The title wrap and the count are built in `renderHeader`; the count must be recomputed there on every render, not cached.
 - The **overlay** mutates state in place then re-renders; the **settings page** uses React with immutable updates. They share a config key but each owns different fields semantically: the settings page owns `moves` and `triggers`; the overlay owns `collapsed`, `opacity`, `panelPos`, `showAddControls`. Each save re-reads the stored config to preserve the other surface's fields.
@@ -509,6 +561,32 @@ Items 1–3 and 6–8 were each a **separate fix commit** (`a55a166`, `a8426aa`,
   **Known residual:** the overlay's `loadState` still degrades to defaults on a
   read error; gate `persistConfig()` on read failure before considering the
   overlay safe on Suite Data outages.
+- **Settings polish and visual contract (0.8.4).** Numeric fields are a
+  `NumberField` that keeps the typed text locally and clamps only on blur/Enter
+  (Escape restores, NaN falls back, untouched fields follow props), so typing 30
+  into a min-5 field no longer becomes 5→50. Preset rows resolve scene/studio
+  titles in one aliased query per 40 ids (ids as variables, failure falls back to
+  `Scene <id>`) and render an SPA `Link` to `/scenes/<id>` or `/studios/<id>`.
+  The page has Discard (restores the saved snapshot, resets an orphaned target)
+  and registers `beforeunload` only while dirty. `chooseTarget()` is the only
+  way to switch the edited layer: it announces "Editing …" via a persistent
+  `role="status"` region and focuses the `tabIndex="-1"` `h2`. `--mf-accent`
+  lives on `:root` as `var(--ca-arc, #7cc4ff)` (the selected rectangle is a
+  sibling of chrome and could not inherit it, which is why it used to be
+  hardcoded); soft tints use `color-mix` with static fallbacks. Panel body text
+  is ≥12px (only two micro-labels stay 11px), coarse pointers get 32px icon /
+  select / color / slider / action targets, radii use 6/4px tokens, and the
+  settings page uses `--mfs-*` three-tier tokens, `font-family: inherit`, one
+  `:focus-visible` ring, no `!important`, accent-ink primary hover ring (the old
+  white-on-hover fill was 3.83:1) and `--mfs-danger` ≥4.5:1.
+- **Coalesced, not synchronous, layout on resize (0.8.4).** The `resize`
+  listener calls `scheduleLayout()` (one rAF for `syncPlayerMetrics` +
+  `renderFilters` + `placeChrome`); `fullscreenchange` remains synchronous
+  because it is a discrete user action. `isTypingTarget` only treats text-like
+  inputs / textarea / select / contenteditable as typing, so `Alt+M` works while
+  a range/checkbox/radio/color input is focused. `--mf-quiet` is 0.50 (5.05:1 on
+  the raised panel, old 0.44 was 4.20:1). Tests:
+  `tests/mosaic-filter-polish.test.mjs`.
 - **Fill modes.** `fill` is `blur` | `solid` | `pixelate`. Solid uses
   `--mf-fill-color` and no backdrop-filter. Pixelate uses a low-resolution
   canvas redrawn with `requestVideoFrameCallback` (or throttled rAF fallback);
@@ -591,6 +669,11 @@ Items 1–3 and 6–8 were each a **separate fix commit** (`a55a166`, `a8426aa`,
   `Ignore:Smart Resolve` and `Addtional Files Deleter: Scenes/Images: Ignore`
   (the upstream spelling is intentional). Other cleaners use different names;
   do not claim a single tag protects every tool. Tags are not removed on unlink.
+  Since 0.7.3 tag provisioning is never silent: `getProtectionTagStatus()`
+  reports `created`/`failed` names once per session (a module-level reported
+  flag), a failed creation is warned and reported by Toast without blocking the
+  link save, and the user sees "Created protection tag(s): …" when a tag was
+  first created. There is no off switch yet.
 - **Card badge.** `SceneCard` does not carry `custom_fields` by default. The
   badge batches visible scene ids into one `findScenes` query and caches counts;
   do not replace it with one query per card. It is injected with
@@ -685,11 +768,12 @@ Items 1–3 and 6–8 were each a **separate fix commit** (`a55a166`, `a8426aa`,
 - **No migrations** (new plugin, no legacy data).
 - **No settings page, no route injection** — tab injection only.
 - **`custom_fields` only stores scalars.** The id list is `JSON.stringify`'d on write and `JSON.parse`'d on read (`encodeIds`/`decodeIds`); passing a bare array is rejected by the backend (`getSQLValueFromCustomFieldInput`). All writes use `custom_fields: { partial: { RelatedScenes: ... } }` so other custom fields are not clobbered. `decodeIds` also tolerates a legacy bare-array value found in cache.
-- **`syncBidirectional` is best-effort by design.** Peer writes run concurrently via `Promise.allSettled`; individual peer failures are logged to `console.error` and don't block the rest. The current scene's own list is written **last and unconditionally**, so a peer failure can never leave the user's own edit unsaved. Self-links are filtered at every step.
+- **`syncBidirectional` is best-effort by design.** Peer writes run concurrently via `Promise.allSettled`; individual peer failures are logged to `console.error` and don't block the rest. The current scene's own list is written **last and unconditionally**, so a peer failure can never leave the user's own edit unsaved. Self-links are filtered at every step. Since 0.7.3 `addBackLink`/`removeBackLink` return `true`/`false` and `syncBidirectional` counts rejected or `false` results as `failedPeers`; `handleSave` shows a warning Toast ("N back-link update(s) failed — this scene was saved…") while still reporting success for the current scene.
+- **SceneVersions UI contract (0.7.3).** `loadScenesByIds` batches up to 100 ids per `findScenes(ids: $ids, filter: { per_page: $perPage })` query (`no-cache`), preserves the incoming id order, skips missing ids, and on a chunk failure warns and skips that chunk rather than rejecting the tab. The stylesheet is all px (title 16 / card title 15 / body 14 / meta 13 / small 12 — never under 12) and reads `--bs-*`/`--ca-*` variables, not Carbon-Arc-undefined `--primary`/`--border-color`; the card badge and "Unsaved changes" use `bg="secondary"` (not `info`/`warning`), outline buttons get colour from plugin classes. Spinner is `aria-hidden` only; loading/saving text lives in a persistent `.scene-versions-sr` `role="status"`; Remove/Add accessible names include the scene title; after add/remove focus moves to the next suggestion/card (fallback picker, then the `tabIndex="-1"` edit container); dirty announces once false→true via `liveMessage`; `window.SceneVersions` exposes the pure helpers and data-layer entry points for tests. Tests: `tests/scene-versions-batch-a11y.test.mjs`.
 - **`getFolderPath` must keep the platform path separator** (`\` on Windows). The backend builds its LIKE pattern from `folders.path || filepath.Separator || files.basename` and matches the raw value sent, so normalising to `/` made the folder criterion match nothing and the suggestion list was **always empty on Windows** (fixed in 0.3.0). Do not "clean up" the separator.
 - **`INCLUDES` is a loose match.** It is a substring match that also splits the value on whitespace and ORs the terms, so paths in subfolders or containing spaces can produce extra hits. Accepted trade-off: the suggestions list is ranked by filename similarity with a same-directory bonus, so those hits sink instead of flooding the tab.
 - **Tab-label count badge is live.** `RelatedScenesTabLabel` does its own `readRelatedIds` on mount (so the count shows before the tab is opened) and subscribes to a module-level pub/sub (`onCountChange` / `emitCountChange`, keyed by scene id) that the tab body emits on every edit-state change. The in-tab duplicate header was removed in 0.4.0 — don't re-add it.
-- **Files**: `SceneVersions.yml` (manifest, no `ui.requires`) · `SceneVersions.js` (tab + badge + protection + comparison + pHash) · `SceneVersions.css`.
+- **Files**: `SceneVersions.yml` (manifest, no `ui.requires`) · `SceneVersions.js` (tab + badge + protection + comparison + pHash) · `SceneVersions.css`. Tests: `tests/scene-versions.test.mjs`, `tests/scene-versions-batch-a11y.test.mjs`.
 
 ## SceneRotation
 
@@ -707,7 +791,8 @@ Items 1–3 and 6–8 were each a **separate fix commit** (`a55a166`, `a8426aa`,
   **This is a stopgap with a real cost**: a canvas that a plugin toggles into view later (MosaicFilter's pixelate canvas is `display:none` until the mode is on) is severed from the CSS rule that showed it, so that feature goes dead. Say so in the warning, and point at the proper fix — the owner should put its canvas in a shadow root, as MosaicFilter 0.5.2 does. That is why the guard names the canvas: the user needs to know *which* plugin to update. `filtersGuard(false)` is the way back.
 - **Angle index is paged and backs off (0.9.1).** `preload()` reads every scene whose `custom_fields` carry the field (`custom_fields: [{field, modifier: "NOT_NULL"}]`) through 500-row pages ordered `sort:"id", direction:"ASC"` (max 50 pages; hitting the cap is a failure, never a partial `indexLoaded`). When the index loads, `indexLoaded` is authoritative: a scene missing from it is *not* rotated and costs no request. Failures increment `indexAttempts`, set an exponential `indexRetryAt` (2s → 60s), and after 3 attempts set `indexUnavailable` for the page session: `decorate()` stops calling `preload()` (cards stay unrotated) while the player still falls back to `readScene()` per scene — `reload()` clears the failure state so a manual retry works after the host is fixed. Never reintroduce `per_page: -1`. `resetAll()` collects all ids through the same paged read first, then clears them in 500-id `bulkSceneUpdate` chunks.
 - **The cover has two ingredients: `rotation` and `cover`.** `cover` records how much of the angle is already baked into the image, so the CSS angle is `rotation - cover` — scenes baked by 0.2/0.3 are not rotated a second time, and scenes never baked (`null`) get the full angle. `null` is **not** `0`: it means "never touched", and collapsing it to 0 would mis-handle every legacy scene. `SceneRotation.bakeCover()` is the explicit, documented-as-writey way to move the angle from CSS into the image; it rotates by the difference only and serialises per scene (`coverQueue`), because two fast calls would otherwise both read the same "already applied" angle and the second would undo the first.
-- **Placement, not just position.** Default is `"filters"`: the controls are inserted into the scene page's Filters tab, immediately before `#video-filter-container`, so they are only on screen while that tab is open — rotating is a rare operation and must not sit on top of the picture. That pane belongs to React, so `syncBar()` re-inserts whenever `bar.parentElement` / `nextSibling` stop matching; do not turn that into a one-shot insert. If no panel appears within `PANEL_FALLBACK_MS`, the cluster falls back to the player overlay rather than leaving the feature unreachable, and it migrates back into the tab as soon as the panel shows up. `"overlay"` is the old draggable behaviour, `"off"` hides the UI and keeps only the console API. `placement` is persisted in localStorage, not in the scene.
+- **Placement, not just position.** Default is `"filters"`: the controls are inserted into the scene page's Filters tab, immediately before `#video-filter-container`, so they are only on screen while that tab is open — rotating is a rare operation and must not sit on top of the picture. That pane belongs to React, so `syncBar()` re-inserts whenever `bar.parentElement` / `nextSibling` stop matching; do not turn that into a one-shot insert. If no panel appears within `PANEL_FALLBACK_MS`, the cluster falls back to the player overlay rather than leaving the feature unreachable, and it migrates back into the tab as soon as the panel shows up. `"overlay"` is the old draggable behaviour, `"off"` hides the UI and keeps only the console API. `placement` is persisted in localStorage, not in the scene. Since 0.9.2 the same three choices are discoverable under Settings > Tools > Scene Rotation (`SceneRotationSettings.js`), which reads/writes the same `SceneRotation.placement` key and calls `window.SceneRotation.placement(mode)` so the live bar updates immediately; without `SceneRotation` it falls back to writing localStorage. That settings script treats `window.PluginApi` as optional and returns silently when absent; the overlay itself still has no csLib/PluginApi dependency.
+- **Overlay defaults to the bottom-left and is keyboard-operable (0.9.2).** The default bar position is `x = inset/width`, `y = (height - barH - inset - 44)/height` (`CONTROL_BAR_RESERVED = 44` above Stash's control bar) — the top-right 8px spot belonged to QuestingAdventurer's default panel, so overlay mode no longer parks there; `placeBar` sets `bottom: auto` and the CSS pre-JS fallback is `left: 8px; bottom: 52px; top: auto`. Focus rings use `var(--ca-arc, #4fc3f7)`. Buttons are 24×24 (grip 18×24), `pointer: coarse` raises them to 32px and replaces the old 640px width query. Idle bar is `opacity .45` over `rgba(0,0,0,.62)` (hover/focus/drag still opacity 1); `prefers-reduced-motion` removes the transition. With focus in the cluster, `R` rotates +90°, `Shift+R` −90°, `0` clears (`aria-keyshortcuts="R Shift+R 0"`, stopPropagation so videojs does not see them); the grip is a real `role="button" tabindex="0"` and Enter/Space (or double-click) resets the bar position.
 - **The overlay cluster is draggable, and its position is a fraction of the player box.** `localStorage["SceneRotation.barPos"] = {x, y}` (a few dozen bytes in the browser profile — never on the Stash side, which is the promise this plugin makes) because Stash rebuilds the player on every navigation and an absolute pixel offset would be meaningless on the next one. Placement is `x * player.clientWidth`, clamped to `player.clientWidth - bar.offsetWidth` so the cluster can never be dragged out of reach; the same clamp runs on resize and fullscreen. `placedFor` short-circuits the pass when neither the player box nor the cluster size changed, because `sync()` runs per frame on a busy page and re-reading layout for nothing is how a plugin gets called janky. **Never anchor with `right`/`bottom` as well as `left`/`top`**: with a shrink-to-fit width that over-constrains the box, and the flex row splays its buttons across the player.
 - **Drag invariants (each one was learned the hard way).** Pointer capture is taken on the *first movement*, not on `pointerdown`: while capture is active, `click`/`dblclick` retarget to the capturing element, and double-click on the grip is the "put it back" gesture. `pointerdown` is deliberately not `preventDefault`ed, for the same reason — it suppresses the compatibility mouse events and `dblclick` with them. Every click inside the cluster stops propagation unconditionally: videojs toggles playback on click, so without it a click on the badge or on the grip pauses the scene. And the click that *ends* a drag lands on the player, so `swallowClickUntil` swallows clicks in the capture phase for a few hundred ms after a drag that actually moved.
 - **The write is debounced, the picture is not.** `set()` applies the transform and updates the badge immediately but only *schedules* the save (`SAVE_DEBOUNCE_MS`, 500 ms, latest angle wins). Reaching 180° means two clicks and therefore one write. The pending write is flushed eagerly whenever it would otherwise be lost — scene change, player teardown (`unmount`), and `pagehide` (with `keepalive`, which is only safe because the payload is one small mutation) — because a debounce timer that never fires silently discards the user's click. `SceneRotation.flush()` commits on demand and `set()` resolves when the flush completes.
@@ -717,8 +802,8 @@ Items 1–3 and 6–8 were each a **separate fix commit** (`a55a166`, `a8426aa`,
 - **Sync loop — event-driven on card pages, tick only while a player exists (0.9.1).** `sync()` reconciles player element, scene id and angle, and calls `decorate()` on both paths, because a card grid has no player but is exactly where covers and previews live. Triggers: `MutationObserver` on `<body>` (`childList`/`subtree`, rAF-coalesced), `popstate`, Stash's `stash:location`, `fullscreenchange`, `resize`, media `load`/`loadedmetadata`, and a 1 s `setInterval` **only while `#VideoJsPlayer` exists** through `startTick()`/`stopTick()`. The no-player path stops the tick, calls `unmount()` and `decorate()` once per event; never put the interval back at top level — that ran a full-document scan on every route every second.
 - **Steady-state `applyTo` reads no layout (0.9.1).** The fast return compares `dataset.sceneRotation` with the angle, `dataset.sceneRotationDirty !== "1"`, and the serialized style attribute against `dataset.sceneRotationStyle` — no `clientWidth`/`naturalWidth` in that path. Only a dirty/missing/angle-changed/clobbered element enters `rotationFor()` (the one place that reads geometry), which clears dirty and stores the style. A `ResizeObserver` on each rotated element and the media `load`/`loadedmetadata` listeners set `dataset.sceneRotationDirty = "1"` and `scheduleSync()`; `clearRotation()` unobserves and deletes the dataset fields. Keep the style comparison exact: it is what keeps the Filters-panel style watcher converging instead of self-triggering.
 - **Scene id source**: `location.pathname` first, falling back to the stream URL (`/scene/<id>/stream`) because the route updates slightly *after* the player source switches during queue playback.
-- **No `ui.requires`.** Vanilla overlay, no `csLib`, no `PluginApi` (data goes through `fetch("/graphql")` with `credentials: "same-origin"`, same helper shape as QuestingAdventurer). Nothing to install first; a scene whose Stash lacks `custom_fields` degrades to "no rotation stored" instead of breaking playback.
-- **Files**: `SceneRotation.yml` (manifest, no `ui.requires`) · `SceneRotation.js` (overlay + persistence + geometry + decoration) · `SceneRotation.css` (control cluster, mobile media query).
+- **No `ui.requires`.** Vanilla overlay, no `csLib`, no `PluginApi` (data goes through `fetch("/graphql")` with `credentials: "same-origin"`, same helper shape as QuestingAdventurer). Nothing to install first; a scene whose Stash lacks `custom_fields` degrades to "no rotation stored" instead of breaking playback. The only React touchpoint is the optional Tools row in `SceneRotationSettings.js` (guarded on `window.PluginApi`).
+- **Files**: `SceneRotation.yml` (manifest, no `ui.requires`; loads `SceneRotation.js` then `SceneRotationSettings.js`) · `SceneRotation.js` (overlay + persistence + geometry + decoration) · `SceneRotationSettings.js` (optional Settings > Tools placement row) · `SceneRotation.css` (control cluster, bar + settings-row styles, coarse/reduced-motion blocks). Tests: `tests/scene-rotation.test.mjs`, `tests/scene-rotation-settings.test.mjs`.
 
 ## AudioSupport
 
@@ -755,11 +840,23 @@ Items 1–3 and 6–8 were each a **separate fix commit** (`a55a166`, `a8426aa`,
   Karaoke highlighting is line-level only; do not claim word-level timing.
 - **Cross-surface race — mitigated, not eliminated.** Overlay and settings share the `"AudioSupport"` key with separate save locks (same pattern as QuestingAdventurer/MosaicFilter). `normalizeConfig` in both surfaces preserves all keys via `Object.assign({}, stored, { validated overrides })` so neither surface wipes the other's fields. The overlay's `saveNow` reads-then-merges. Settings edits still won't live-reflect in an already-open overlay until the next navigation/reload.
 - **Direct stream playback ONLY.** All transcode endpoints fail for audio-only input. The overlay loads `/scene/{id}/stream` (which is `http.ServeFile`, no ffmpeg) into an HTML5 `<audio>` element. Never wire transcode URLs. Use `scene.paths.stream` and not a hand-built path: the URL builder appends the `?apikey=` query param, which is mandatory once API-key authentication is enabled (v0.32.0 added a credentials step to the initial setup wizard, so authenticated installs are more likely than they used to be).
-- **Dead code trap: `extractCoverFromScene()`** (`AudioSupportSettings.js`) has no call site and builds a bare `/scene/{id}/stream` URL for jsmediatags — that path 401s on an authenticated instance. Do not revive it as-is; pass the scene's `paths.stream` through instead (or delete it in a commit that already bumps the plugin version for other reasons — a dead-code-only removal is not worth a publish).
+- **Cover extraction reads the stream URL from the scene (0.10.4).**
+  `extractCoverFromScene(scene)` is live code (the Covers tab's "Extract embedded
+  covers" button) and resolves to `AudioSupportShared.coverStreamUrl(scene)` —
+  `scene.paths.stream`, the same authenticated URL the inline player uses; the
+  hand-built `/scene/{id}/stream` path survives only as a labelled fallback when
+  a scene has no `paths`. jsmediatags failures are classified by
+  `coverOutcomeFromError` (401/403 `unauthorized`, status 0 `network`, `tagFormat`
+  `unsupported`, parse, etc.) and `coverSummary` reports them separately, so an
+  auth refusal is never counted as "no embedded art". jsmediatags is loaded from
+  **unpkg at the exact `3.9.7` version with a real sha384 `integrity` +
+  `crossorigin="anonymous"`**; cdnjs tops out at 3.9.5 (the old 3.9.7 URL was a
+  404), and the file is only under `/dist/` on npm. Loading is single-flight with
+  a retry on error. Tests: `tests/audio-support-covers.test.mjs`.
 - **`patch.instead("ScenePlayer", ...)`** intercepts the React ScenePlayer at script load. For audio-only scenes (detected via `video_codec === ""` or `width === 0`), it returns a `<div id="AudioSupportMount">` instead of the video.js player — video.js never initializes. Then `csLib.PathElementListener("/scenes/", "#AudioSupportMount", setupPanel)` plus a `stash:location` safety-net re-injects on SPA navigation.
 - **LRC synced lyrics** (overlay): manual upload/paste only — the Goja backend VM has NO file I/O (sandboxed to `input`, `log`, `util.Sleep`, `gql.Do`, `console`; no `os`/`fs`/`readFile`), so the hook cannot auto-read `.lrc` sibling files. Lyrics are stored in `custom_fields.AudioLyrics` as raw LRC text. The parser supports `[mm:ss.xx]` timestamps and `[offset: +N]` (ADD N ms to timestamps, not subtract — fixed in ora-1 remediation). Synced highlight + auto-scroll + click-to-seek. The `lyricsVisible` config flag toggles the panel.
-- **AudioMeta extraction** (hook): `writeAudioMeta()` in `AudioSupportHook.js` writes `{ audio_codec, bit_rate, duration }` as a JSON string to `custom_fields.AudioMeta` (custom_fields is scalar-only — objects must be JSON-stringified). Runs on both `Scene.Create.Post` and `tagAll`.
-- **Backend Goja JS VM is sandboxed and ES5.1 only.** `AudioSupportHook.js` runs in the Stash server, NOT the browser. Only globals: `input`, `log`, `util.Sleep`, `gql.Do`, `console`. No arrow functions, no `const`/`let`, no template literals, no `async`/`await`, no Promises. Do not add browser-only APIs.
+- **AudioMeta extraction** (hook): `writeAudioMeta(scene)` in `AudioSupportHook.js` writes `{ audio_codec, bit_rate, duration }` as a JSON string to `custom_fields.AudioMeta` (custom_fields is scalar-only — objects must be JSON-stringified). Runs on both `Scene.Create.Post` and `tagAll`; since 0.10.5 it first compares the stored JSON via `audioMetaMatches` and sends **no mutation** when the fields are equal, so unchanged scenes no longer churn `updated_at` (a malformed stored value counts as different and is rewritten). Tag writes go through `addTagToScene()`: it re-reads the scene's current `tags` immediately before writing and merges, adding only the missing tag (`tag_ids` is a whole-table replace, so a concurrent hook's tag would otherwise be lost); the page's `knownIds` is only a fallback when the re-read fails. `tagAll` pages with `sort: "id", direction: "ASC"`, catches per scene, counts failures, stops once `scanned >= count`, and reports tagged / already tagged / AudioMeta written / failed.
+- **Backend Goja JS VM is sandboxed and ES5.1 only.** `AudioSupportHook.js` runs in the Stash server, NOT the browser. Only globals: `input`, `log`, `util.Sleep`, `gql.Do`, `console`. No arrow functions, no `const`/`let`, no template literals, no `async`/`await`, no Promises. Do not add browser-only APIs. The existing ES5.1 scan runs over the whole file including comments — never write a backtick or an ES6 token even in prose.
 - **Queue + auto-advance + prev/next** (overlay): on `<audio>` `ended`, the overlay navigates to the next scene in the queue via `window.history.pushState` + `window.dispatchEvent(new PopStateEvent("popstate"))` (triggers Stash SPA router without full reload). Repeat modes: off (stop at end), all (loop queue), one (loop current track). Prev/next buttons + queue indicator (`N / M`) in the transport bar. Keyboard shortcuts: `n` (next), `p` (prev), `r` (repeat cycle).
 - **`sceneInQueue` flag**: module-level boolean in `AudioSupport.js`. When the user navigates to a scene that is NOT in the current queue, prev/next buttons and the queue indicator are hidden, but the queue state is preserved so the user can resume by navigating back to a queued scene. Added in ora-2 remediation — do not remove.
 - **The collapsed chip is a real button (0.10.1).** `renderCollapsed` creates `<button type="button" class="audio-support-overlay__chip" data-drag-threshold="true">` with `aria-expanded="false"`, `aria-controls="audio-support-overlay"` (the overlay root id) and an explicit `aria-label`. Tab reaches it and Enter/Space activate the native click that expands the panel; do not revert it to a `div`. `startPanelDrag` must keep exempting `.audio-support-overlay__chip` from its "ignore buttons/inputs" guard while still refusing header controls, and the module-level `suppressNextClick` swallows only the pointer click after a real drag (`e.detail !== 0`) so dragging never expands it and keyboard activation always does. `pendingFocus` ("chip" after Collapse, "panel" after expanding) moves focus to the chip or to the play button/first control/overlay root; initial mount leaves it null so the overlay never steals page focus. `tests/audio-support-accessibility.test.mjs` locks these shapes in.
@@ -770,7 +867,7 @@ Items 1–3 and 6–8 were each a **separate fix commit** (`a55a166`, `a8426aa`,
 - **Suite Data failures surface, conflicts never write the old value (0.10.3).** Once Suite Data answers, `AudioSupportStorage` throws read errors and exhausted revision conflicts instead of flipping `suiteAvailable` or falling back to csLib; `saveKey` retries with `mergeLatest` and mirrors csLib only after a successful put. `AudioSupportSettings.loadConfig` lets a failed read reach the init ErrorBox + Retry rather than rendering defaults, and the remaining fire-and-forget `saveConfig`/`saveQueueConfig` calls catch and log. Tests: `tests/audio-support-storage.test.mjs`.
 - **Nav entry via `MainNavBar.MenuItems` patch** (settings): `PluginApi.patch.before("MainNavBar.MenuItems", ...)` injects an "Audio" nav link. Toggleable via `showNavEntry` config (default true). The label is `♫ Audio` (music note + space + word — the space was added in 0.6.2 to match native nav items' icon-text spacing). A module-level `navEntryEnabled` flag (updated from config) gates rendering.
 - **Scene labels are file names, not titles** (`settings` + `overlay`, `getSceneDisplayName`). Stash leaves `title` empty for scanned files, and titles written by an import/scrape are sometimes the full path, so neither can be rendered as-is: empty showed "Untitled", and a path is unreadable once the card ellipsizes. Both surfaces reduce the scene to the **base name of `files[0].path` with the extension stripped** (falling back to the same treatment of `title`, then a literal "Untitled"/"Audio"). The extension is only removed when the tail matches `/^[A-Za-z0-9]{1,5}$/`, so titles like `Op. 27 No. 2` keep their dots. Backslashes are normalized too (a title may hold a Windows path). The All Audio search, sort and "Play All" order all run off this same label — search no longer matches a hidden `title`. The helper is duplicated in the overlay and the settings page (no cross-file imports); keep the two copies in sync.
-- **Browse page** (settings): three sub-views under the Browse tab — **By Folder**, **All Audio** (flat grid with search/sort, "Play All" queues filtered list), **By Tag** (tag cards → scene grid, "Play All" queues tag's scenes). Plus Setup (wizard + nav toggle) and Covers (extract embedded via jsmediatags CDN — MP3/ID3v2, FLAC, M4A supported; OGG/Opus NOT supported; generate default gradient covers via canvas).
+- **Browse page** (settings): three sub-views under the Browse tab — **By Folder**, **All Audio** (flat grid with search/sort, "Play All" queues filtered list), **By Tag** (tag cards → scene grid, "Play All" queues tag's scenes). Plus Setup (wizard + nav toggle) and Covers (extract embedded via pinned unpkg jsmediatags 3.9.7 + sha384 SRI — MP3/ID3v2, FLAC, M4A supported; OGG/Opus NOT supported; generate default gradient covers via canvas).
 - **By Folder plays and tags in place** (`FolderDetailView`, `TrackRow`, `InlinePlayer`, `TrackTagEditor`, added in 0.8.0). The folder detail view used to hand every action to the scene page: Play queued the scene and pushed `/scenes/:id`, and tagging meant the scene edit form. Both now happen in the view.
   - Playback is a sticky bar at the bottom (`.audio-support-settings__player`) fed by a single `<audio>` element whose `src` is `scene.paths.stream` — same rule as the overlay: **never a transcode URL**, and the URL already carries `?apikey=` for authenticated installs. The clip starts from an effect keyed on `scene.id` (not from the click handler) because the element only has the new `src` after the render commits; the click that selected the track satisfies the autoplay policy.
   - The bar's track index IS the folder's sorted track list, and every play/advance writes `{ queue, currentIndex }` to `AudioSupportQueue`, so opening any of those scenes afterwards resumes the same folder in the overlay. Do not introduce a second queue concept here.
@@ -788,6 +885,51 @@ Items 1–3 and 6–8 were each a **separate fix commit** (`a55a166`, `a8426aa`,
 - **Generate task replaces the built-in one for audio libraries** (`mode: "generateVideo"`, issue #2). Stash's Generate job accepts either explicit `sceneIDs` or everything — `GenerateDialog.tsx` has no tag filter, and `internal/manager/task_generate.go` skips no files — so a plugin cannot prevent it from walking audio scenes; audio-only files have no video stream and the preview/sprite/phash/cover subtasks error out. `handleGenerateVideo` therefore *replaces* the entry point instead of intercepting it: it collects scene ids with `scene_filter.tags = { value: [audioTagId], modifier: "EXCLUDES" }` (paged 500, `findScenes.count` for progress), then makes **one** `metadataGenerate` call carrying every id. The batching that used to live here (250 per call) was wrong: each `metadataGenerate` call creates its own job, so a large library showed up as N generate tasks running back to back in the queue. `log.Progress` reports collection against the first 50% and the single queued call jumps to 100%. Filtering is two-layered and both layers are load-bearing: the server-side tag filter narrows the pages, and a per-file probe (`isAudioScene`, the same predicate the hook uses) drops anything the tag misses. The probe exists because tags are a cache, not a truth: `Scene.Create.Post` can fire while the scan is still attaching the file, so `isAudioScene` sees `files: []` and declines to tag — a scene scanned in the same second as a generate run reaches the task untagged and used to error out (observed on scene 7427, 2026-11-12). Probed audio scenes are therefore tagged inline before queueing (capped at `GENERATE_MAX_AUTO_TAG` = 500; past that, "Tag all audio scenes" is the right tool and the run logs a warning). A missing tag still aborts — never fall back to "all scenes", that reintroduces the bug. **Transcodes are hard-coded false** and a truthy `transcodes` arg is dropped with a warning: Stash's transcode task treats an audio-only file as a video and writes a blank file. Args: `tagName`, `sprites`, `previews`, `phashes`, `markers`, `covers`, `overwrite`, `dryRun` (all coerced by `asBool`, so `runPluginTask`'s string-typed args also work). Defaults are **previews only** — `previews` falls back to true, every other subtask to false — deliberately not Stash's GenerateDialog defaults, which also enable sprites, phashes and markers. The yml task hard-codes `tagName: Audio` because the Goja VM has no access to the plugin config — a renamed tag has to go through the Generate tab (which passes `audioTagName`) or be passed explicitly.
 - **Two entry points, one implementation.** The Generate tab calls `runPluginTask` (Apollo `gql` from `PluginApi.libraries.Apollo`, mutation queued via `args_map`, **no** `task_name` so nothing but the passed args applies) and shows the job id; the yml task exposes the same Goja path under Settings > Tasks for headless use. Do not re-implement the id collection in the browser.
 - **Soundtrack links** (0.10.0 — `AudioSupportShared.js` + `AudioSupportLinks.js` + `AudioSupportLinks.css`). Stash has no scene-to-scene relation and no audio type, so a link is one custom field per target on the **video** scene: `custom_fields["BGM_<audioSceneId>"] = "1"`. A video page lists its audio by reading its own keys; an audio page lists the videos that use it with `scene_filter: { custom_fields: [{ field: "BGM_<id>", modifier: "NOT_NULL" }] }` — a single native query, nothing parsed, and no second copy of the link to keep in sync. **Never store the id list as a JSON string**: values are scalar-only (arrays are rejected), and the only way to search a JSON string is `MATCHES_REGEX`, which is unusable on this schema — SQLite pushes `value regexp ?` into a full scan of `scene_custom_fields`, so one integer-valued row of an *unrelated* field (SceneRotation writes one) makes every regex query fail with `argument must be BLOB or TEXT`, and an `id`-restricted regex still works, which makes it look intermittent. Write with `custom_fields.partial` (merges, so `AudioMeta` / `AudioLyrics` / `RelatedScenes` survive), unlink with `custom_fields.remove` — `NOT_NULL` is `TRIM(value) != ''`, so an emptied value already reads as absent but leaves the row behind. Ids must be canonical positive integers: `BGM_06432` is rejected, because a `BGM_6432` lookup would never find it and the link would look deleted. The 64-character field-name limit applies (`pkg/sqlite/custom_fields.go`). The tab is injected with `patch.before("ScenePage.Tabs" / "ScenePage.TabContent")` after `scene-details-panel`, and **`props.scene` cannot be trusted there**: `patch.before` handlers are chained and each returns the next argument list, so a plugin that returns a bare `[{ children }]` strips every other prop from the handlers behind it — SceneVersions did this until 0.7.2 (it now merges `Object.assign({}, props, { children })` like this plugin), but the scene id still falls back to `location.pathname` defensively, this plugin merges into the incoming props instead of replacing them, and it inserts into an already-wrapped Fragment's array rather than appending after it. The `cleanLinks` task (Goja, yml task, `mode: "cleanLinks"`, `dryRun` arg) scans every scene — a custom field can only be filtered by exact name, so there is no "has any BGM_ key" query — removes keys whose target scene no longer exists, keeps keys whose target exists but is not audio-only, and reports both. `AudioSupportShared.js` also holds the canonical `splitPath` / `getBaseName` / `stripFileExtension` / `getSceneDisplayName` helpers; the overlay and the settings page still carry their own copies, which must stay behaviour-identical.
+- **Soundtrack links interact safely (0.10.4).** Unlink is a two-step inline
+  confirm (`Unlink` → `Confirm unlink` + `Cancel`, Esc cancels, focus moves to
+  Confirm and back); `loadError`, `writeError` and `searchError` are separate
+  states: a load failure renders `role="alert"` + Retry **instead of** the empty
+  state, a write failure keeps the list on screen with an alert + retry of the
+  same mutation, and a failed search says so instead of "No matching scenes."
+  Empty results distinguish no term, no matches, self-only, and all-already-linked.
+  Both lists carry `total` from `count`, show `Showing N of M`, and page with
+  `Load more` (scene list 50/page, picker 20/page) rather than truncating
+  silently. Focus moves to the neighbouring row (or the search box when the list
+  empties) and every row button's accessible name includes the scene id.
+  Tests: `tests/audio-support-links.test.mjs`. Since 0.10.5 the picker's search
+  effect depends only on scalars (`sceneId`, `hasScene`, `isAudio`, `term`,
+  `pickerLimit`, `searchNonce`) and filters out linked/self rows at render time,
+  so a write no longer fires a second search; `queryScene` keeps a 15s shared
+  cache (`forgetScene` invalidates after a write) so the tab label and body make
+  one `findScene`; and `buildScenesByIdsQuery` passes ids as GraphQL `variables`
+  (`$id0…`) guarded by `canonicalId` (`/^[1-9][0-9]*$/`), never pasted into the
+  query text.
+- **Visual contract (0.10.4).** Settings scope `.audio-support-settings` and
+  overlay/dock `:root` define `--as-accent`/`--as-accent-ink`/tints and
+  `--as-danger`/`--as-success`/`--as-text` as three-tier fallbacks
+  (`var(--ca-arc, var(--bs-primary, #137cbd))`, ink `var(--ca-arc-ink, #fff)`,
+  overlay's third tier stays its original cyan `#6ee7ff` on video); fonts inherit.
+  One `:focus-visible` ring rule per root (2px `--as-accent`, offset 2px); the
+  only `outline: none` left is the overlay root's programmatic-focus fallback.
+  Primary hover adds an accent-40 ring instead of lightening the fill (white on
+  the old hover fill was 3.83:1); danger/success/text pass AA on both canvases.
+  Every `:hover` rule sits inside `@media (hover: hover) and (pointer: fine)`
+  (mixed `:focus`/`:focus-within` selectors split); `@media (pointer: coarse)`
+  makes card play buttons always visible and raises targets to 32–44px;
+  `prefers-reduced-motion` collapses transitions. Tests:
+  `tests/audio-support-theme.test.mjs`.
+- **Settings paging and batch work (0.10.5).** `fetchAllScenes` pages at 500
+  with `sort: "title", direction: "ASC"` up to 20 pages (10,000); a larger
+  result is truncated **visibly** (`scenesTruncated` + `role="status"` banner)
+  rather than silently cut at 500. The full-library `countScenes(null)` runs
+  only when the Generate tab is opened (`sceneCounts` cached in state, reset on
+  refresh) — init and tab switches no longer pay for it. Cover batch handlers
+  generate the default cover once, update progress through a 100 ms throttle
+  (no per-scene `setState`), check `cancelBatch` before each write so Cancel
+  takes effect after the in-flight one, count failures, and announce milestones
+  / final `coverSummary` through an `sr-only` `role="status"` region while the
+  fast visible counter is `aria-hidden`. Tests:
+  `tests/audio-support-batch.test.mjs`, `tests/audio-support-hook.test.mjs`.
 - **Files**: `AudioSupport.yml` (manifest: `interface: js`, `exec: AudioSupportHook.js`, hooks `Scene.Create.Post`, tasks `tagAll` + `generateVideo` + `cleanLinks`) · `AudioSupportShared.js` (pure model + label helpers, loaded first) · `AudioSupportStorage.js` (Suite Data + csLib helper) · `AudioSupport.js` (overlay + dock + long-form) · `AudioSupportHook.js` (backend Goja hook, ES5.1, server-side) · `AudioSupportSettings.js` (React browse/setup/generate/covers page) · `AudioSupportLinks.js` (scene-page Soundtrack tab) · `AudioSupport.css` · `AudioSupportSettings.css` · `AudioSupportLinks.css`.
 - **No migrations** (new plugin, no legacy data).
 
@@ -1065,11 +1207,35 @@ Items 1–3 and 6–8 were each a **separate fix commit** (`a55a166`, `a8426aa`,
   remembered per tab in `sessionStorage`). It parks the stylesheet instead of
   removing it: `link.media = "not all"` plus `link.disabled = true`, retried for
   three seconds and once on `load`, because setting `disabled` before the file
-  finishes downloading does not hold. Nothing is applied while off, so the page
+  finishes downloading does not hold. The poll stops the moment `park()` finds
+  the sheet and the one-shot `load` listener removes itself, so the common
+  already-in-head case starts no interval at all. Nothing is applied while off, so the page
   is Stash as it ships — that makes "is this the theme's doing?" a five-second
   question instead of disabling the plugin and reloading. Keep the two paths in
   step: any new attribute or class the store applies has to be skipped under
   `off` too.
+- **Derived surfaces are tokens, not literals.** `CarbonArcTokens.css` carries
+  three neutral state colours — `--ca-raised-hover` (#212427, hover over a card
+  or secondary button), `--ca-card-selected` (#20211f, a checked grid card) and
+  `--ca-field-disabled` (#101314, a disabled input well) — and every rule reads
+  them with the old hex as fallback. They are hand-derived and deliberately not
+  in the accent blocks, so a custom signal never moves them.
+  `tests/carbon-arc.test.mjs` fails if any rule inlines one of the three hexes.
+  `.ca-tile` has an `:active` state outside the hover gate (touch has no hover)
+  with a stronger `.ca-tile--on:active` variant; the settings page's Login CSS
+  copy result is announced through a persistent `.ca-sr-only` `role="status"`
+  span, not just a button relabel.
+- **The 2.6 MB package is the bundled fonts** — three IBM Plex Latin faces plus
+  three CJK faces, each declared with `unicode-range` + `font-display: swap`:
+  a Latin page downloads none of the CJK bytes, a Chinese page loads the needed
+  subsets on demand (~2.5 MB first visit, then cached). Merging the 500/600 CJK
+  weights would need a real weight-usage measurement first.
+- **Preview brightness (`--ca-dim`) is an open performance question, not a
+  bug to "fix" in passing.** It is written inline on `<html>` and read by the
+  thumbnail `filter`. Moving it down to a card container or adding
+  `content-visibility`/`will-change: filter` changes layout or compositor
+  behaviour and must be measured in a browser with a 100+ card grid (Performance
+  panel) before it is touched — recorded in the stylesheet comment as such.
 - **Hover affordances are gated** with `@media (hover: hover) and
   (pointer: fine)`. A pointer that never hovers leaves a tapped card or button
   wearing its hover paint, and Stash gives the theme no signal that the hover
@@ -1277,10 +1443,14 @@ Items 1–3 and 6–8 were each a **separate fix commit** (`a55a166`, `a8426aa`,
   load but a programmatic fetch to an icon service is blocked. The browser
   already caches the bytes; what this plugin caches in
   `localStorage["externalLinkGroups.icons.v1"]` is which candidate worked.
-  Candidates in order: `https://<domain>/favicon.ico` (accurate, no third
+  candidates in order: `https://<domain>/favicon.ico` (accurate, no third
   party, works wherever the site itself does) → DuckDuckGo → Google S2. Each is
-  probed with an `Image` and a 4 s deadline (a black-holed host never fires
-  `onload`/`onerror`), one at a time.
+  probed with an `Image`: the site's own favicon gets a 2 s deadline
+  (`ICON_FAVICON_TIMEOUT_MS`), the icon services 2.5 s (`ICON_PROBE_TIMEOUT_MS`)
+  — a black-holed host never fires `onload`/`onerror`. Whole resolve chains go
+  through a 3-slot queue (`ICON_CONCURRENCY`, `ExternalLinkGroupsIcons.js`) so a
+  page of new domains cannot launch every candidate at once; `inflight` still
+  dedupes same-host calls.
 - **A 404 that carries a picture is not an icon.** Both services answer "I do
   not know this domain" with **HTTP 404 plus a PNG of their own**: DuckDuckGo a
   grey 48×48 circle with a chevron, Google a 16×16 globe. `<img>` never sees the
@@ -1364,7 +1534,14 @@ Items 1–3 and 6–8 were each a **separate fix commit** (`a55a166`, `a8426aa`,
   (the synchronous `get()` the first render depends on). The server wins on
   load **unless** it has no domains and the browser copy has some — that is the
   "installed csLib after configuring" case, and it is pushed up rather than
-  discarded. No `ui.requires`, no `# requires:`.
+  discarded. No `ui.requires`, no `# requires:`. Since 0.4.3 `save()` snapshots
+  and writes first, adopting memory + mirror and notifying **only on success**;
+  a rejected write changes nothing and returns `{ok:false}`. A failed `load()`
+  clears the memoized `loading` promise (so the next call really re-reads),
+  keeps the browser copy on screen and exposes `Store.degraded() === true`
+  (read-path only); the page tail then says the copy may be out of date and
+  offers "Retry reading the server copy" (`loadNonce`). A rejected
+  `reset()` changes nothing and shows a non-auto-clearing error.
 - **The settings page suggests domains instead of making the user type them.**
   `ExternalLinkGroupsScan.js` sends **one read-only GraphQL query**
   (`findPerformers` / `findStudios` / `findGroups`, `urls` only) and the ranking
@@ -1460,11 +1637,22 @@ Items 1–3 and 6–8 were each a **separate fix commit** (`a55a166`, `a8426aa`,
   `result.ok === true` may advance `savedRef`/`savedHideRef`, replace the
   draft/hideUrls, and mark `saveFailed` false. On `result.ok === false` keep the
   draft dirty and `savedRef` untouched, set `saveFailed`, and post
-  `{kind:"error", where:"bar", code:"write"}` explaining the list is saved in
-  this browser only; the Save button stays enabled and reads “Retry save”
+  `{kind:"error", where:"bar", code:"write"}` saying nothing was saved here or
+  on the server; the Save button stays enabled and reads “Retry save”
   until a save succeeds or the user discards/resets. The error must not
-  auto-clear. `tests/external-link-groups-settings.test.mjs` guards the uid,
-  focus, marks and both save branches.
+  auto-clear. The store itself also refuses to adopt a rejected write, so the
+  message is truthful. `tests/external-link-groups-settings.test.mjs` guards the
+  uid, focus, marks and both save branches.
+- **Focus and labels at the edges (0.4.3).** "Clear configuration"'s inline
+  confirm focuses Cancel when it opens, closes on Escape, and returns focus to
+  the trigger button; the per-row domain input is named `Domains for row N —
+  <primary>` with `aria-describedby` pointing at its own error id
+  (`elg-set-error-<uid>`); adding a suggestion puts focus on the next suggestion
+  or the add input. The icon image draws its hairline with `filter:
+  drop-shadow(...)` (transparent icons get an outline; opaque colour favicons
+  are not tinted), `.elg-count` is 10px, `.elg-set__link` is 12px with padding
+  and 24px targets (32px under `pointer: coarse`), and the table breakpoint is
+  820px.
 - **Type is named in px; rhythm stays in rem.** Stash's root size is 14 px under
   Carbon Arc and 16 px in the default UI, so the same `0.82rem` note rendered at
   11.5 px on one and 13 px on the other — unreadable for no reason the user could
@@ -1500,8 +1688,8 @@ Items 1–3 and 6–8 were each a **separate fix commit** (`a55a166`, `a8426aa`,
     how the light-theme fallback and the dark-theme one drift apart.
   - **Inside a `.btn`, do not size by `em` alone.** Carbon Arc sets
     `.btn { font-size: 0.8125rem }`, so an em-based size shrinks ~19% there. The
-    icon box should scale (it sits next to 1em FontAwesome glyphs and must track
-    them), the count badge should not — it is pinned to 9px.
+  icon box should scale (it sits next to 1em FontAwesome glyphs and must track
+  them), the count badge should not — it is pinned to 10px.
 - **Do not run it beside External Links Enhanced.** Both `instead`-patch
   `ExternalLinkButtons`, and `runInstead` chains them by appending the next
   renderer to the call: the second patch receives our merged props plus the
@@ -1607,13 +1795,31 @@ Items 1–3 and 6–8 were each a **separate fix commit** (`a55a166`, `a8426aa`,
   it clears `loading`, sets `readFailed` and rejects. While `readFailed` is set,
   `save()` refuses to write, so the defaults from a failed read can never
   replace the server's rules. `save()` snapshots once up front, writes that
-  snapshot, and only on success adopts/notifies and refreshes `loading`; a
+  snapshot, and only on success adopts the snapshot and refreshes `loading`; a
   failed write leaves the in-memory baseline unchanged and returns
   `{ok:false}`. The settings page renders `role="alert"` plus a real Retry
   button (which re-runs `load()`), never sets `draft`/`savedRef` from an error,
   and disables Save while `loadError` is set. Guarded by
   `tests/folder-profiles-storage.test.mjs` and the failure path in
-  `tests/folder-profiles-render.test.mjs`.
+  `tests/folder-profiles-render.test.mjs`. The old `subscribe`/`notify` pub-sub
+  was removed in 0.3.5 — nothing ever subscribed to it; do not add it back for
+  a hypothetical second consumer. The module exports `get/load/save/storageMode/hasCsLib`.
+- **Draft validation is deferred, focus and exits are guarded (0.3.5).** A rule
+  created with Add stays `pristine` until its first edit: `validateConfig` still
+  computes the error, but the page withholds it until the field is touched or
+  Save is pressed (Save with a pristine error shows all errors and refuses to
+  write — it never silently drops the blank rule). Add focuses the new name
+  input; Remove focuses the neighbouring rule's name, or `fp-add-rule` when the
+  list is empty. A dirty draft registers `beforeunload` (clean drafts register
+  nothing); SPA route changes are not blocked because PluginApi exposes no
+  router blocker — unsaved drafts never reach storage, so the data is safe.
+  Switch explanations are visible text (`aria-describedby`), no longer
+  title-only tooltips. `.fp-input:focus-visible` / `.fp-btn:focus-visible` draw
+  a 2px `--fp-accent` ring (no `outline: none`, no blue glow);
+  `--fp-raised`/`--fp-line` fall back to `--bs-card-bg`/`--bs-border-color`
+  with grey-alpha fallbacks for light hosts; a paused rule uses a dashed,
+  transparent card and muted fields without fading the name (old
+  `opacity:.55` dropped it to ~2.8:1).
 - **The write discipline is the plugin.** `planWrite` returns only the keys that
   change, and `apply` sends **no mutation at all** when the patch is empty. Stash
   reads `tag_ids: null` as "clear the tags" (verified v0.32.0), which is exactly
@@ -1659,7 +1865,10 @@ Items 1–3 and 6–8 were each a **separate fix commit** (`a55a166`, `a8426aa`,
   2026-12-05 and would not have held once the status message wrapped to four
   lines. `role="status"` sits on `.fp-savebar__text`, never on the bar itself —
   a live region containing Save and Discard makes a screen reader read a control
-  group as status text.
+  group as status text. The measuring effect depends on `[barVisible]`
+  (`dirty || !!message`), not `[]`: the bar is conditionally rendered, so `[]`
+  would measure `null` forever; each appearance installs one observer and
+  disconnect runs on hide/unmount.
 - **`cachedId` distinguishes "never looked up" (`undefined`) from "does not exist"
   (`null`).** `idOf` resolves the first by issuing a one-name lookup, so a caller
   that forgets to add a name to the batch cannot silently skip a real tag.

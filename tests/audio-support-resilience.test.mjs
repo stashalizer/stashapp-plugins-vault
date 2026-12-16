@@ -87,10 +87,18 @@ test("init is driven by a retry token and keeps mounted guards", () => {
     "Retry clears the old error, shows Loading and re-runs init"
   );
 
-  // The full init chain is still present (config, configuration, tag, scenes, counts).
-  for (const step of ["await loadConfig()", "await queryConfiguration()", "await findTagByName(cfg.audioTagName)", "await findAudioScenes(existingTag.id)", "await loadSceneCounts(existingTag.id)"]) {
+  // The full init chain is still present (config, configuration, tag, scenes).
+  // AS-7: the library-wide count is no longer part of it — it is fetched when
+  // the Generate tab (the only place that shows it) is opened.
+  for (const step of ["await loadConfig()", "await queryConfiguration()", "await findTagByName(cfg.audioTagName)", "await findAudioScenes(existingTag.id)"]) {
     assert.ok(page.includes(step), "init still runs " + step);
   }
+  assert.equal(page.includes("await loadSceneCounts"), false, "init does not count the whole library any more");
+  assert.match(
+    page,
+    /if \(activeTab !== "generate" \|\| sceneCounts !== null \|\| !tag\) return undefined;/,
+    "the count is fetched when the tab that shows it is opened"
+  );
 });
 
 test("the render order checks loading first, then shows an error page with Retry", () => {
@@ -123,7 +131,19 @@ test("the loaded page also offers Retry when a later init step fails", () => {
 test("the Retry button is styled and has a visible keyboard focus ring", () => {
   assert.match(SETTINGS_CSS, /\.audio-support-settings__error-row \{[\s\S]*?flex-direction: column;/);
   assert.match(SETTINGS_CSS, /\.audio-support-settings__retry \{[\s\S]*?cursor: pointer;/);
-  assert.match(SETTINGS_CSS, /\.audio-support-settings__retry:focus-visible \{\s*outline: 2px solid var\(--ca-arc, #6ee7ff\);/);
+  // AS-5: one ring for every control on the page (the per-control rule this
+  // used to assert was removed with the rest of the one-off focus outlines).
+  assert.match(
+    SETTINGS_CSS,
+    /\.audio-support-settings :focus-visible \{\s*outline: 2px solid var\(--as-accent\);\s*outline-offset: 2px;/,
+    "every control on the page draws the accent ring, Retry included"
+  );
+  assert.match(
+    SETTINGS_CSS,
+    /--as-accent: var\(--ca-arc, var\(--bs-primary, #137cbd\)\);/,
+    "and the accent is the theme signal, then the host primary, then the stock blue"
+  );
+  assert.doesNotMatch(SETTINGS_CSS, /outline:\s*none/, "nothing on this page removes the focus outline");
 });
 
 // ---------------------------------------------------------------------------

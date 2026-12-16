@@ -11,9 +11,13 @@
  *
  * Resolution order is `Shared.iconCandidates()`: the site's own /favicon.ico,
  * then DuckDuckGo, then Google. Candidates are probed one at a time with an
- * <img> (4s budget each) because a host that black-holes the request never
- * fires onload or onerror, and because probing three sources in parallel
- * triples the outbound requests on every cold domain.
+ * <img> — a host that black-holes the request never fires onload or onerror,
+ * so every probe carries its own deadline (2s for the site's own favicon, 2.5s
+ * for each service: a dead favicon costs 2s before the services are tried, and
+ * a domain where everything hangs costs 7s rather than 12s) — and because
+ * probing three sources in parallel triples the outbound requests on every
+ * cold domain. Whole chains run a few at a time (`ICON_CONCURRENCY`, 3), so a
+ * page of new domains does not open fifteen sockets at once.
  *
  * A 200-or-404 response carrying a *decodable image* is a hit as far as <img>
  * is concerned, and both icon services use exactly that shape for "no icon":
@@ -114,7 +118,7 @@
     return isFresh(entry) ? entry : null;
   }
 
-  function probe(src) {
+  function probe(src, timeoutMs) {
     return new Promise(function (resolve) {
       if (!canProbe()) {
         resolve({ ok: false, width: 0, height: 0 });
@@ -125,7 +129,7 @@
       var img = new window.Image();
       var timer = window.setTimeout(function () {
         finish(false, 0, 0);
-      }, S.ICON_PROBE_TIMEOUT_MS);
+      }, timeoutMs || S.ICON_PROBE_TIMEOUT_MS);
 
       function finish(ok, width, height) {
         if (settled) return;
@@ -166,12 +170,18 @@
    * (Google is unreachable in some regions, the site blocks the .ico path), a
    * generic mark still beats a letter tile for a domain the user configured.
    * Only one suspect is remembered — the first, which is DuckDuckGo by order.
+   *
+   * Each candidate gets its own deadline: the site's own /favicon.ico (the one
+   * that black-holes) gets the shorter budget, the two icon services the longer
+   * one. A failed candidate is marked in `failed[host]` for the session, so a
+   * retry does not probe it again.
    */
   function chain(candidates, index, host, state) {
     if (index >= candidates.length) return Promise.resolve(state.suspect);
 
     var src = candidates[index];
-    return probe(src).then(function (hit) {
+    var budget = src === state.own ? S.ICON_FAVICON_TIMEOUT_MS : S.ICON_PROBE_TIMEOUT_MS;
+    return probe(src, budget).then(function (hit) {
       if (hit.ok && S.isPlaceholderIcon(src, hit.width, hit.height)) {
         if (!state.suspect) state.suspect = src;
         return chain(candidates, index + 1, host, state);
@@ -179,6 +189,53 @@
       if (hit.ok) return src;
       failed[host][src] = true;
       return chain(candidates, index + 1, host, state);
+    });
+  }
+
+  // --- probe queue ---------------------------------------------------------
+  //
+  // Five new domains on one page used to start five chains at once, each with
+  // up to three third-party requests. This runs whole chains (resolve, not one
+  // probe) a few at a time: three icon buttons filling in a moment later is
+  // not worth fifteen sockets competing with the rest of the page.
+
+  var activeJobs = 0;
+  var jobQueue = [];
+
+  function pump() {
+    while (activeJobs < S.ICON_CONCURRENCY && jobQueue.length) {
+      var run = jobQueue.shift();
+      activeJobs += 1;
+      run();
+    }
+  }
+
+  function schedule(run) {
+    return new Promise(function (resolve, reject) {
+      jobQueue.push(function () {
+        var started;
+        try {
+          started = run();
+        } catch (err) {
+          activeJobs -= 1;
+          pump();
+          reject(err);
+          return;
+        }
+        started.then(
+          function (value) {
+            activeJobs -= 1;
+            pump();
+            resolve(value);
+          },
+          function (err) {
+            activeJobs -= 1;
+            pump();
+            reject(err);
+          }
+        );
+      });
+      pump();
     });
   }
 
@@ -192,7 +249,8 @@
   function resolve(host) {
     if (inflight[host]) return inflight[host];
 
-    var candidates = S.iconCandidates(host).filter(function (src) {
+    var all = S.iconCandidates(host);
+    var candidates = all.filter(function (src) {
       return !failed[host][src];
     });
 
@@ -202,7 +260,13 @@
       return Promise.resolve(missed);
     }
 
-    inflight[host] = chain(candidates, 0, host, { suspect: null }).then(function (src) {
+    // `own` is the site's favicon no matter how the list was filtered: it is
+    // the candidate that gets the shorter deadline.
+    var state = { suspect: null, own: all[0] || null };
+
+    inflight[host] = schedule(function () {
+      return chain(candidates, 0, host, state);
+    }).then(function (src) {
       delete inflight[host];
       var entry = entryFor(host, src);
       notify();

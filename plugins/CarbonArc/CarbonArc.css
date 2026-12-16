@@ -348,7 +348,7 @@ nav.bg-dark,
 .btn-dark:focus,
 .btn-secondary:not(:disabled):not(.disabled).active,
 .btn-dark:not(:disabled):not(.disabled).active {
-  background: #212427;
+  background: var(--ca-raised-hover, #212427);
   border-color: var(--ca-tx-3);
   color: var(--ca-tx-1);
 }
@@ -514,7 +514,7 @@ button.minimal {
 
 @media (hover: hover) and (pointer: fine) {
   .grid-card.card:hover {
-    background: #212427;
+    background: var(--ca-raised-hover, #212427);
     box-shadow: inset 0 0 0 1px var(--ca-line-2);
   }
 }
@@ -534,7 +534,7 @@ button.minimal {
 
 .grid-card.card.selected,
 .grid-card.card:has(.card-check:checked) {
-  background: #20211f;
+  background: var(--ca-card-selected, #20211f);
   box-shadow: inset 0 0 0 1px var(--ca-arc-40);
 }
 
@@ -609,7 +609,15 @@ button.minimal {
    inline property on <html> (20–100 %, removed at 100), so there is no rule
    for that option anywhere else in this file. Not transitioned: the value
    changes while a slider thumb is down, and a transition would make the grid
-   trail the pointer. */
+   trail the pointer.
+
+   It stays on <html> rather than on a grid wrapper on purpose: the cards are
+   rendered by Stash on routes this theme does not own, and a wrapper would
+   need to be found on every route change. One property on the root is what
+   makes a step cost a single recalculation. What that costs on a page with a
+   hundred thumbnails — every one of them holding a `filter` that reads the
+   property — has not been measured in a browser; the Performance panel on a
+   populated scene list, with the slider dragged, is what would settle it. */
 
 /* thumbnail chips */
 .overlay-duration,
@@ -1246,7 +1254,7 @@ div.react-select__control--is-focused {
 .form-control:disabled,
 .form-control[readonly],
 .text-input:disabled {
-  background: #101314;
+  background: var(--ca-field-disabled, #101314);
   color: var(--ca-tx-3);
   opacity: 1;
 }
@@ -1273,15 +1281,16 @@ div.react-select__control--is-focused {
    inside a `data:` image — change them with the palette.
    Every rule that restates the caret uses the `background` shorthand, in every
    state, because **every competing rule is a shorthand**: `.form-control` and
-   `.form-control:focus` (`--ca-sunken`), `.form-control:disabled` (#101314),
-   `.form-control.is-valid`, and — for the page-size select, which Stash marks
-   up as `<select class="btn-secondary form-control">` — `.btn-secondary:hover`
-   (#212427). A longhand `background-image` here keeps the glyph but loses its
-   place: measured `background-size: auto`, position `0% 0%`, repeat `repeat`,
-   i.e. one 12 px caret tiled into three 33 px ones across the control
-   (2026-12-03; the hover/focus rules were the two that still did this). So the
-   caret is never brightened on its own — the whole background is restated, with
-   the same sunken ground the resting state and `.form-control:focus` use. */
+   `.form-control:focus` (`--ca-sunken`), `.form-control:disabled`
+   (`--ca-field-disabled`), `.form-control.is-valid`, and — for the page-size
+   select, which Stash marks up as `<select class="btn-secondary form-control">`
+   — `.btn-secondary:hover` (`--ca-raised-hover`). A longhand `background-image`
+   here keeps the glyph but loses its place: measured `background-size: auto`,
+   position `0% 0%`, repeat `repeat`, i.e. one 12 px caret tiled into three
+   33 px ones across the control (2026-12-03; the hover/focus rules were the
+   two that still did this). So the caret is never brightened on its own — the
+   whole background is restated, with the same sunken ground the resting state
+   and `.form-control:focus` use. */
 :root {
   --ca-caret: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%238c8f90' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'><path d='M2.7 4.6 6 7.9 9.3 4.6'/></svg>");
   --ca-caret-hot: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%23e6e4de' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'><path d='M2.7 4.6 6 7.9 9.3 4.6'/></svg>");
@@ -1323,7 +1332,7 @@ select:not([multiple]):focus,
    restated, not just the image. */
 select:not([multiple]):disabled,
 .custom-select:disabled {
-  background: #101314 var(--ca-caret) no-repeat right 8px center / 12px 12px;
+  background: var(--ca-field-disabled, #101314) var(--ca-caret) no-repeat right 8px center / 12px 12px;
   cursor: default;
   opacity: 1;
 }

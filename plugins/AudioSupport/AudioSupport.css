@@ -1,3 +1,16 @@
+/* The overlay and the dock are two roots with no common ancestor, so the
+   palette lives on :root, prefixed --as-…: the theme's signal when it has one
+   (Carbon Arc), the host's primary when it is Bootstrap 5, and the cyan this
+   player was drawn with when neither is there — the overlay sits on black or
+   on a video frame, where a dark Bootstrap blue would not read. Nothing below
+   this block names an accent of its own, so changing the signal in the theme
+   recolours the loop/repeat/lyrics states and the focus rings with it. */
+:root {
+  --as-accent: var(--ca-arc, var(--bs-primary, #6ee7ff));
+  --as-accent-24: var(--ca-arc-24, rgba(110, 231, 255, 0.24));
+  --as-accent-40: var(--ca-arc-40, rgba(110, 231, 255, 0.4));
+}
+
 .audio-support-overlay {
   position: absolute;
   inset: 0;
@@ -13,7 +26,7 @@
   padding: 0;
   font-size: 14px;
   line-height: 1.4;
-  font-family: sans-serif;
+  font-family: var(--bs-body-font-family, inherit);
   display: flex;
   flex-direction: column;
   box-sizing: border-box;
@@ -74,8 +87,11 @@
   touch-action: none;
 }
 
+/* The ring the shared `:focus-visible` rule at the end of this file draws,
+   restated for the one element that is also the drag handle: the chip sits on
+   a collapsed overlay and is the only control there. */
 .audio-support-overlay__chip:focus-visible {
-  outline: 2px solid var(--ca-arc, #6ee7ff);
+  outline: 2px solid var(--as-accent);
   outline-offset: 2px;
 }
 
@@ -116,8 +132,10 @@
   touch-action: auto;
 }
 
-.audio-support-overlay__header button:hover {
-  background: rgba(255, 255, 255, 0.15);
+@media (hover: hover) and (pointer: fine) {
+  .audio-support-overlay__header button:hover {
+    background: rgba(255, 255, 255, 0.15);
+  }
 }
 
 .audio-support-overlay__title {
@@ -148,7 +166,7 @@
 
 .audio-support-overlay__opacity-button {
   font-size: 14px;
-  font-family: sans-serif;
+  font-family: var(--bs-body-font-family, inherit);
 }
 
 .audio-support-overlay__opacity-slider {
@@ -164,11 +182,18 @@
   transition: width 0.18s ease, opacity 0.18s ease, margin-left 0.18s ease;
 }
 
-.audio-support-overlay__opacity-control:hover .audio-support-overlay__opacity-slider,
 .audio-support-overlay__opacity-control:focus-within .audio-support-overlay__opacity-slider {
   width: 80px;
   opacity: 1;
   margin-left: 6px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .audio-support-overlay__opacity-control:hover .audio-support-overlay__opacity-slider {
+    width: 80px;
+    opacity: 1;
+    margin-left: 6px;
+  }
 }
 
 .audio-support-overlay__opacity-slider::-webkit-slider-runnable-track {
@@ -251,7 +276,7 @@
 
 .audio-support-overlay__codec {
   font-weight: 600;
-  color: #6ee7ff;
+  color: var(--as-accent);
 }
 
 .audio-support-overlay__transport {
@@ -277,8 +302,10 @@
   flex-shrink: 0;
 }
 
-.audio-support-overlay__play-button:hover {
-  background: rgba(255, 255, 255, 0.25);
+@media (hover: hover) and (pointer: fine) {
+  .audio-support-overlay__play-button:hover {
+    background: rgba(255, 255, 255, 0.25);
+  }
 }
 
 .audio-support-overlay__prev-button,
@@ -298,9 +325,11 @@
   line-height: 1;
 }
 
-.audio-support-overlay__prev-button:hover,
-.audio-support-overlay__next-button:hover {
-  background: rgba(255, 255, 255, 0.22);
+@media (hover: hover) and (pointer: fine) {
+  .audio-support-overlay__prev-button:hover,
+  .audio-support-overlay__next-button:hover {
+    background: rgba(255, 255, 255, 0.22);
+  }
 }
 
 .audio-support-overlay__prev-button:disabled,
@@ -393,11 +422,20 @@
   min-width: 52px;
 }
 
-.audio-support-overlay__speed-select:hover,
+/* Focus keeps the brighter ground; the ring itself comes from the shared
+   :focus-visible rule at the end of this file. `outline: none` used to sit
+   here (and on the hover state), which took away the only focus indicator a
+   <select> has and outranked the ring the theme draws for its own controls. */
 .audio-support-overlay__speed-select:focus {
   background: rgba(255, 255, 255, 0.2);
   border-color: rgba(255, 255, 255, 0.4);
-  outline: none;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .audio-support-overlay__speed-select:hover {
+    background: rgba(255, 255, 255, 0.2);
+    border-color: rgba(255, 255, 255, 0.4);
+  }
 }
 
 .audio-support-overlay__speed-select option {
@@ -420,19 +458,23 @@
   flex-shrink: 0;
 }
 
-.audio-support-overlay__loop-button:hover {
-  background: rgba(255, 255, 255, 0.2);
-  color: #fff;
+@media (hover: hover) and (pointer: fine) {
+  .audio-support-overlay__loop-button:hover {
+    background: rgba(255, 255, 255, 0.2);
+    color: #fff;
+  }
 }
 
 .audio-support-overlay__loop-button--active {
-  background: rgba(110, 231, 255, 0.22);
-  border-color: rgba(110, 231, 255, 0.55);
-  color: #6ee7ff;
+  background: var(--as-accent-24);
+  border-color: var(--as-accent-40);
+  color: var(--as-accent);
 }
 
-.audio-support-overlay__loop-button--active:hover {
-  background: rgba(110, 231, 255, 0.3);
+@media (hover: hover) and (pointer: fine) {
+  .audio-support-overlay__loop-button--active:hover {
+    background: var(--as-accent-40);
+  }
 }
 
 .audio-support-overlay__repeat-button {
@@ -450,9 +492,11 @@
   flex-shrink: 0;
 }
 
-.audio-support-overlay__repeat-button:hover {
-  background: rgba(255, 255, 255, 0.2);
-  color: #fff;
+@media (hover: hover) and (pointer: fine) {
+  .audio-support-overlay__repeat-button:hover {
+    background: rgba(255, 255, 255, 0.2);
+    color: #fff;
+  }
 }
 
 .audio-support-overlay__repeat-button--off {
@@ -462,14 +506,16 @@
 
 .audio-support-overlay__repeat-button--all,
 .audio-support-overlay__repeat-button--one {
-  background: rgba(110, 231, 255, 0.22);
-  border-color: rgba(110, 231, 255, 0.55);
-  color: #6ee7ff;
+  background: var(--as-accent-24);
+  border-color: var(--as-accent-40);
+  color: var(--as-accent);
 }
 
-.audio-support-overlay__repeat-button--all:hover,
-.audio-support-overlay__repeat-button--one:hover {
-  background: rgba(110, 231, 255, 0.3);
+@media (hover: hover) and (pointer: fine) {
+  .audio-support-overlay__repeat-button--all:hover,
+  .audio-support-overlay__repeat-button--one:hover {
+    background: var(--as-accent-40);
+  }
 }
 
 .audio-support-overlay__queue-indicator {
@@ -494,19 +540,23 @@
   gap: 4px;
 }
 
-.audio-support-overlay__lyrics-button:hover {
-  background: rgba(255, 255, 255, 0.2);
-  color: #fff;
+@media (hover: hover) and (pointer: fine) {
+  .audio-support-overlay__lyrics-button:hover {
+    background: rgba(255, 255, 255, 0.2);
+    color: #fff;
+  }
 }
 
 .audio-support-overlay__lyrics-button--active {
-  background: rgba(110, 231, 255, 0.22);
-  border-color: rgba(110, 231, 255, 0.55);
-  color: #6ee7ff;
+  background: var(--as-accent-24);
+  border-color: var(--as-accent-40);
+  color: var(--as-accent);
 }
 
-.audio-support-overlay__lyrics-button--active:hover {
-  background: rgba(110, 231, 255, 0.3);
+@media (hover: hover) and (pointer: fine) {
+  .audio-support-overlay__lyrics-button--active:hover {
+    background: var(--as-accent-40);
+  }
 }
 
 .audio-support-overlay__lyrics-section {
@@ -550,9 +600,11 @@
   cursor: pointer;
 }
 
-.audio-support-overlay__lyrics-load-button:hover {
-  background: rgba(255, 255, 255, 0.22);
-  color: #fff;
+@media (hover: hover) and (pointer: fine) {
+  .audio-support-overlay__lyrics-load-button:hover {
+    background: rgba(255, 255, 255, 0.22);
+    color: #fff;
+  }
 }
 
 .audio-support-overlay__lyrics-lines {
@@ -576,13 +628,15 @@
   user-select: none;
 }
 
-.audio-support-overlay__lyrics-line:hover {
-  color: rgba(255, 255, 255, 0.75);
+@media (hover: hover) and (pointer: fine) {
+  .audio-support-overlay__lyrics-line:hover {
+    color: rgba(255, 255, 255, 0.75);
+  }
 }
 
 .audio-support-overlay__lyrics-line--current {
   font-weight: 700;
-  color: #6ee7ff;
+  color: var(--as-accent);
 }
 
 .audio-support-overlay__lyrics-empty {
@@ -633,8 +687,7 @@
 }
 
 .audio-support-overlay__lyrics-textarea:focus {
-  outline: none;
-  border-color: rgba(110, 231, 255, 0.55);
+  border-color: var(--as-accent-40);
 }
 
 .audio-support-overlay__lyrics-editor-buttons {
@@ -653,13 +706,15 @@
 }
 
 .audio-support-overlay__lyrics-save-button {
-  background: rgba(110, 231, 255, 0.22);
-  border-color: rgba(110, 231, 255, 0.55);
-  color: #6ee7ff;
+  background: var(--as-accent-24);
+  border-color: var(--as-accent-40);
+  color: var(--as-accent);
 }
 
-.audio-support-overlay__lyrics-save-button:hover {
-  background: rgba(110, 231, 255, 0.32);
+@media (hover: hover) and (pointer: fine) {
+  .audio-support-overlay__lyrics-save-button:hover {
+    background: var(--as-accent-40);
+  }
 }
 
 .audio-support-overlay__lyrics-cancel-button {
@@ -667,9 +722,11 @@
   color: rgba(255, 255, 255, 0.85);
 }
 
-.audio-support-overlay__lyrics-cancel-button:hover {
-  background: rgba(255, 255, 255, 0.22);
-  color: #fff;
+@media (hover: hover) and (pointer: fine) {
+  .audio-support-overlay__lyrics-cancel-button:hover {
+    background: rgba(255, 255, 255, 0.22);
+    color: #fff;
+  }
 }
 
 @media (max-width: 480px) {
@@ -727,7 +784,7 @@
   border-radius: 8px;
   box-shadow: 0 8px 30px rgba(0, 0, 0, 0.4);
   color: #fff;
-  font-family: sans-serif;
+  font-family: var(--bs-body-font-family, inherit);
 }
 
 .audio-support-dock--visible {
@@ -752,8 +809,10 @@
   line-height: 1;
 }
 
-.audio-support-dock__controls button:hover {
-  background: rgba(255, 255, 255, 0.2);
+@media (hover: hover) and (pointer: fine) {
+  .audio-support-dock__controls button:hover {
+    background: rgba(255, 255, 255, 0.2);
+  }
 }
 
 .audio-support-dock__title {
@@ -839,9 +898,11 @@
   font-size: 12px;
 }
 
-.audio-support-overlay__chapter:hover,
-.audio-support-overlay__bookmark button:hover {
-  background: rgba(255, 255, 255, 0.08);
+@media (hover: hover) and (pointer: fine) {
+  .audio-support-overlay__chapter:hover,
+  .audio-support-overlay__bookmark button:hover {
+    background: rgba(255, 255, 255, 0.08);
+  }
 }
 
 .audio-support-overlay__bookmark {
@@ -857,4 +918,54 @@
 .audio-support-overlay__sleep-select {
   font-size: 11px;
   max-width: 92px;
+}
+
+/* One focus ring for every control in the overlay and the dock, drawn the way
+   the theme draws its own: a 2px outline in the signal with a 2px gap. The
+   overlay root is the one exception and keeps `.audio-support-overlay:focus
+   { outline: none }` above, because it is focused programmatically as a
+   fallback and a ring around a full-screen panel reads as a selection box —
+   that rule targets the root only, never a control. */
+.audio-support-overlay :focus-visible,
+.audio-support-dock :focus-visible {
+  outline: 2px solid var(--as-accent);
+  outline-offset: 2px;
+}
+
+/* A coarse pointer never hovers, so the transport has to be thumb-sized
+   instead: the 28px circles become 36px and the play button 44px. */
+@media (pointer: coarse) {
+  .audio-support-overlay__prev-button,
+  .audio-support-overlay__next-button,
+  .audio-support-overlay__loop-button,
+  .audio-support-overlay__repeat-button {
+    width: 36px;
+    height: 36px;
+  }
+
+  .audio-support-overlay__play-button {
+    width: 44px;
+    height: 44px;
+  }
+
+  .audio-support-overlay__speed-select,
+  .audio-support-overlay__sleep-select {
+    min-height: 32px;
+  }
+
+  .audio-support-dock__controls button {
+    width: 36px;
+    height: 36px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .audio-support-overlay__opacity-slider,
+  .audio-support-overlay__lyrics-line {
+    transition: none;
+  }
+
+  .audio-support-overlay__lyrics-lines {
+    scroll-behavior: auto;
+  }
 }

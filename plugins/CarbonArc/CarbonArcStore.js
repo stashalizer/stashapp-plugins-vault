@@ -40,7 +40,7 @@
   var LEGACY_STORAGE_KEYS = ["carbonArc.config.v2", "carbonArc.config.v1"];
   var OFF_KEY = "carbonArc.off";
   var URL_PARAM = "carbonarc";
-  var VERSION = "0.6.5";
+  var VERSION = "0.6.6";
 
   var DEFAULTS = {
     accent: "arc",
@@ -166,16 +166,40 @@
     if (root && root.classList && typeof root.classList.add === "function") {
       root.classList.add("ca-off");
     }
-    park();
 
-    // The link may not be in the page yet, and it may finish loading after
-    // this runs: keep trying for three seconds and once more on load.
+    var timer = 0;
     var tries = 0;
-    var timer = window.setInterval(function () {
-      park();
-      if (++tries > 60) window.clearInterval(timer);
+
+    function stopPolling() {
+      if (timer) {
+        window.clearInterval(timer);
+        timer = 0;
+      }
+    }
+
+    // The link may not be in the page yet, and the browser attaches a sheet
+    // whenever it arrives whatever `disabled` said before that — so a late one
+    // is parked by a second pass on `load`. That event fires once, so the
+    // listener takes itself off: nothing is left behind on `window` once the
+    // page has settled.
+    function onLoad() {
+      if (typeof window.removeEventListener === "function") {
+        window.removeEventListener("load", onLoad);
+      }
+      if (park()) stopPolling();
+    }
+
+    window.addEventListener("load", onLoad);
+
+    // Most visits have the link in the head already: one pass, no timer.
+    if (park()) return;
+
+    // Otherwise poll for three seconds, and stop the moment the sheet is
+    // parked — a poll that keeps running after it has won is a timer the tab
+    // pays for until the page is closed.
+    timer = window.setInterval(function () {
+      if (park() || ++tries > 60) stopPolling();
     }, 50);
-    window.addEventListener("load", park);
   }
 
   /* --- colour helpers --------------------------------------------------- */

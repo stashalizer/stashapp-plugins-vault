@@ -8,7 +8,18 @@ in sync with the official sources if URLs change.
 Every source below was reachable from this repo's environment when checked on
 2026-11-08. The patch targets and API shapes this repo depends on were
 re-verified against the **v0.32.0** tag on the same date (see *Ready reckoner*
-below). Three channels, in order of preference:
+below).
+
+**Baseline status (queried 2026-12-16).** The newest upstream release tag, read
+with the `git ls-remote` command below on 2026-12-16, is **v0.32.1**. Everything
+recorded in this file was checked against **v0.32.0**. A source re-check against
+v0.32.1 — and a live regression pass on a v0.32.x install — has **not** been
+done yet, so nothing here should be read as "v0.32.1 verified". Moving to a new
+release is a re-verification pass, not a version-string edit: re-run the ready
+reckoner against the new tag first, and only then update this note. Until that
+happens, this file describes **v0.32.0**.
+
+Three channels, in order of preference:
 
 1. **GitHub connector (preferred for source).** Code search across repos and
    direct file reads return the raw file, with no HTML→markdown loss. Use it
@@ -56,6 +67,11 @@ Caveats that cost real time:
   whether an injected node survives a concurrent re-render.
 
 ## Ready reckoner — what this repo depends on (verified at v0.32.0)
+
+> Checked against **v0.32.0**. The newest release tag on 2026-12-16 is
+> **v0.32.1**; this table has not been re-checked against it yet, and the
+> "Status at v0.32.0" column below says nothing about v0.32.1 (see the baseline
+> status note at the top of this file).
 
 | Dependency | Where it is used | Status at v0.32.0 |
 |---|---|---|

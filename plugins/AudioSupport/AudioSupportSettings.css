@@ -1,10 +1,37 @@
 .audio-support-settings {
+  /* The palette reads the host first: Carbon Arc's signal, its ink and its
+     12/24/40 % tints of that signal, then a Bootstrap 5 theme's --bs-*, then
+     the Bootstrap 4 blue this page was drawn on. Nothing below this block
+     names an accent or an ink of its own, so changing the signal in the theme
+     repaints the tabs, chips, buttons and focus rings with the rest of Stash.
+     --as-accent-ink is what sits ON the accent: Carbon Arc ships #17140f for
+     #c2a176 (7.57:1) and white is only 2.43:1 there, while on the stock blue
+     the fallback white is 4.52:1. */
+  --as-accent: var(--ca-arc, var(--bs-primary, #137cbd));
+  --as-accent-ink: var(--ca-arc-ink, #fff);
+  --as-accent-12: var(--ca-arc-12, rgba(19, 124, 189, 0.12));
+  --as-accent-24: var(--ca-arc-24, rgba(19, 124, 189, 0.24));
+  --as-accent-40: var(--ca-arc-40, rgba(19, 124, 189, 0.4));
+  --as-danger: var(--bs-danger, #ff8e8e);
+  --as-success: var(--bs-success, #8eff8e);
+  --as-text: var(--bs-body-color, #f5f8fa);
+
   max-width: 1200px;
   margin: 0 auto;
   padding: 24px 16px;
-  color: #fff;
-  font-family: sans-serif;
+  color: var(--as-text);
+  font-family: inherit;
   line-height: 1.4;
+}
+
+/* One focus ring for every control on the page, drawn the way the theme draws
+   its own: a 2px outline in the accent with a 2px gap, no glow. Per-control
+   `:focus` outlines used to be written one at a time and only on the two
+   inputs, which left the tabs, chips, cards and tag results with whatever the
+   browser does — and on an overlay control the ring was removed outright. */
+.audio-support-settings :focus-visible {
+  outline: 2px solid var(--as-accent);
+  outline-offset: 2px;
 }
 
 .audio-support-settings__header {
@@ -26,18 +53,20 @@
   background: transparent;
   border: 1px solid rgba(255, 255, 255, 0.2);
   border-radius: 4px;
-  color: #fff;
+  color: var(--as-text);
   cursor: pointer;
   font-size: 14px;
 }
 
-.audio-support-settings__tab:hover {
-  background: rgba(255, 255, 255, 0.1);
+@media (hover: hover) and (pointer: fine) {
+  .audio-support-settings__tab:hover {
+    background: rgba(255, 255, 255, 0.1);
+  }
 }
 
 .audio-support-settings__tab--active {
-  background: rgba(110, 160, 220, 0.25);
-  border-color: rgba(110, 160, 220, 0.6);
+  background: var(--as-accent-24);
+  border-color: var(--as-accent-40);
 }
 
 .audio-support-settings__section {
@@ -63,20 +92,22 @@
   background: transparent;
   border: 1px solid rgba(255, 255, 255, 0.2);
   border-radius: 999px;
-  color: #fff;
+  color: var(--as-text);
   cursor: pointer;
   font-size: 13px;
   transition: background 0.15s ease, border-color 0.15s ease;
 }
 
-.audio-support-settings__sub-nav-button:hover {
-  background: rgba(255, 255, 255, 0.1);
+@media (hover: hover) and (pointer: fine) {
+  .audio-support-settings__sub-nav-button:hover {
+    background: rgba(255, 255, 255, 0.1);
+  }
 }
 
 .audio-support-settings__sub-nav-button--active {
-  background: rgba(70, 130, 220, 0.85);
-  border-color: rgba(70, 130, 220, 0.85);
-  color: #fff;
+  background: var(--as-accent);
+  border-color: var(--as-accent);
+  color: var(--as-accent-ink);
 }
 
 .audio-support-settings__browse-panel {
@@ -104,7 +135,7 @@
   width: 18px;
   height: 18px;
   cursor: pointer;
-  accent-color: rgba(70, 130, 220, 0.85);
+  accent-color: var(--as-accent);
 }
 
 .audio-support-settings__status {
@@ -113,11 +144,11 @@
 }
 
 .audio-support-settings__status--ok {
-  color: #8eff8e;
+  color: var(--as-success);
 }
 
 .audio-support-settings__status--bad {
-  color: #ff6b6b;
+  color: var(--as-danger);
 }
 
 .audio-support-settings__hint {
@@ -148,8 +179,10 @@
   text-align: center;
 }
 
-.audio-support-settings__button:hover:not([disabled]) {
-  background: rgba(128, 128, 128, 0.15);
+@media (hover: hover) and (pointer: fine) {
+  .audio-support-settings__button:hover:not([disabled]) {
+    background: rgba(128, 128, 128, 0.15);
+  }
 }
 
 .audio-support-settings__button[disabled] {
@@ -158,13 +191,15 @@
 }
 
 .audio-support-settings__button--primary {
-  background: rgba(70, 130, 220, 0.85);
-  border-color: rgba(70, 130, 220, 0.85);
-  color: #fff;
+  background: var(--as-accent);
+  border-color: var(--as-accent);
+  color: var(--as-accent-ink);
 }
 
-.audio-support-settings__button--primary:hover:not([disabled]) {
-  background: rgba(70, 130, 220, 1);
+@media (hover: hover) and (pointer: fine) {
+  .audio-support-settings__button--primary:hover:not([disabled]) {
+    box-shadow: 0 0 0 2px var(--as-accent-40);
+  }
 }
 
 .audio-support-settings__input {
@@ -173,14 +208,13 @@
   border-radius: 3px;
   border: 1px solid rgba(255, 255, 255, 0.3);
   background: rgba(0, 0, 0, 0.4);
-  color: #fff;
+  color: var(--as-text);
   font-size: 14px;
-  font-family: sans-serif;
+  font-family: inherit;
 }
 
 .audio-support-settings__input:focus {
-  outline: 2px solid rgba(100, 150, 255, 0.6);
-  outline-offset: 1px;
+  border-color: var(--as-accent-40);
 }
 
 .audio-support-settings__confirm {
@@ -216,7 +250,7 @@
   background: rgba(220, 60, 60, 0.15);
   border: 1px solid rgba(220, 60, 60, 0.4);
   border-radius: 4px;
-  color: #ff8e8e;
+  color: var(--as-danger);
   margin-bottom: 12px;
 }
 
@@ -239,21 +273,18 @@
 
 .audio-support-settings__retry {
   padding: 6px 14px;
-  background: rgba(70, 130, 220, 0.35);
-  border: 1px solid rgba(70, 130, 220, 0.7);
+  background: var(--as-accent);
+  border: 1px solid var(--as-accent);
   border-radius: 4px;
-  color: #fff;
+  color: var(--as-accent-ink);
   cursor: pointer;
   font-size: 13px;
 }
 
-.audio-support-settings__retry:hover {
-  background: rgba(70, 130, 220, 0.55);
-}
-
-.audio-support-settings__retry:focus-visible {
-  outline: 2px solid var(--ca-arc, #6ee7ff);
-  outline-offset: 2px;
+@media (hover: hover) and (pointer: fine) {
+  .audio-support-settings__retry:hover {
+    box-shadow: 0 0 0 2px var(--as-accent-40);
+  }
 }
 
 .audio-support-settings__message {
@@ -264,7 +295,7 @@
   background: rgba(70, 160, 100, 0.15);
   border: 1px solid rgba(70, 160, 100, 0.4);
   border-radius: 4px;
-  color: #8eff8e;
+  color: var(--as-success);
   margin-bottom: 12px;
 }
 
@@ -286,6 +317,35 @@
   font-size: 13px;
   color: rgba(255, 255, 255, 0.7);
   margin-top: 4px;
+}
+
+/* The batch Cancel button, under the counter it stops. */
+.audio-support-settings__batch {
+  display: flex;
+  justify-content: center;
+  margin-top: 8px;
+}
+
+/* Out of the layout, in the accessibility tree: the batch's milestone text and
+   the summary are announced from here. `display: none` would take the
+   announcement away with the box. */
+.audio-support-settings__sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* The scene read stopped at its ceiling: a warning, not an error. */
+.audio-support-settings__truncated {
+  margin-bottom: 12px;
+  color: var(--as-danger);
 }
 
 .audio-support-settings__library-controls {
@@ -319,15 +379,14 @@
   border-radius: 3px;
   border: 1px solid rgba(255, 255, 255, 0.3);
   background: rgba(0, 0, 0, 0.4);
-  color: #fff;
+  color: var(--as-text);
   font-size: 14px;
-  font-family: sans-serif;
+  font-family: inherit;
   min-width: 160px;
 }
 
 .audio-support-settings__select:focus {
-  outline: 2px solid rgba(100, 150, 255, 0.6);
-  outline-offset: 1px;
+  border-color: var(--as-accent-40);
 }
 
 .audio-support-settings__count {
@@ -373,10 +432,12 @@
   position: relative;
 }
 
-.audio-support-settings__scene-card:hover {
-  background: rgba(255, 255, 255, 0.08);
-  transform: translateY(-2px);
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+@media (hover: hover) and (pointer: fine) {
+  .audio-support-settings__scene-card:hover {
+    background: rgba(255, 255, 255, 0.08);
+    transform: translateY(-2px);
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+  }
 }
 
 .audio-support-settings__scene-card-link {
@@ -440,8 +501,8 @@
   height: 32px;
   border-radius: 50%;
   border: 1px solid rgba(255, 255, 255, 0.35);
-  background: rgba(70, 130, 220, 0.9);
-  color: #fff;
+  background: var(--as-accent);
+  color: var(--as-accent-ink);
   font-size: 14px;
   cursor: pointer;
   display: inline-flex;
@@ -452,15 +513,21 @@
   pointer-events: none;
 }
 
-.audio-support-settings__scene-card:hover .audio-support-settings__scene-card-play,
 .audio-support-settings__scene-card-play:focus-within {
   opacity: 1;
   pointer-events: auto;
 }
 
-.audio-support-settings__scene-card-play:hover {
-  background: rgba(90, 155, 245, 1);
-  transform: scale(1.05);
+@media (hover: hover) and (pointer: fine) {
+  .audio-support-settings__scene-card:hover .audio-support-settings__scene-card-play {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  .audio-support-settings__scene-card-play:hover {
+    box-shadow: 0 0 0 2px var(--as-accent-40);
+    transform: scale(1.05);
+  }
 }
 
 /* Work browse */
@@ -491,10 +558,12 @@
   transition: transform 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
 }
 
-.audio-support-settings__work-card:hover {
-  background: rgba(255, 255, 255, 0.08);
-  transform: translateY(-2px);
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+@media (hover: hover) and (pointer: fine) {
+  .audio-support-settings__work-card:hover {
+    background: rgba(255, 255, 255, 0.08);
+    transform: translateY(-2px);
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+  }
 }
 
 .audio-support-settings__work-cover {
@@ -640,10 +709,12 @@
   transition: transform 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
 }
 
-.audio-support-settings__tag-card:hover {
-  background: rgba(255, 255, 255, 0.08);
-  transform: translateY(-2px);
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+@media (hover: hover) and (pointer: fine) {
+  .audio-support-settings__tag-card:hover {
+    background: rgba(255, 255, 255, 0.08);
+    transform: translateY(-2px);
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+  }
 }
 
 .audio-support-settings__tag-name {
@@ -723,8 +794,8 @@
    --------------------------------------------------------------------------- */
 
 .audio-support-settings__chapter-row--active {
-  border-color: rgba(110, 160, 220, 0.6);
-  background: rgba(70, 130, 220, 0.16);
+  border-color: var(--as-accent-40);
+  background: var(--as-accent-12);
 }
 
 a.audio-support-settings__chapter-title {
@@ -732,8 +803,10 @@ a.audio-support-settings__chapter-title {
   text-decoration: none;
 }
 
-a.audio-support-settings__chapter-title:hover {
-  text-decoration: underline;
+@media (hover: hover) and (pointer: fine) {
+  a.audio-support-settings__chapter-title:hover {
+    text-decoration: underline;
+  }
 }
 
 .audio-support-settings__chapter-play {
@@ -741,9 +814,9 @@ a.audio-support-settings__chapter-title:hover {
   width: 32px;
   height: 32px;
   border-radius: 50%;
-  border: 1px solid rgba(70, 130, 220, 0.85);
-  background: rgba(70, 130, 220, 0.85);
-  color: #fff;
+  border: 1px solid var(--as-accent);
+  background: var(--as-accent);
+  color: var(--as-accent-ink);
   cursor: pointer;
   font-size: 12px;
   display: inline-flex;
@@ -752,9 +825,11 @@ a.audio-support-settings__chapter-title:hover {
   transition: background 0.15s ease, transform 0.15s ease;
 }
 
-.audio-support-settings__chapter-play:hover {
-  background: rgba(90, 155, 245, 1);
-  transform: scale(1.05);
+@media (hover: hover) and (pointer: fine) {
+  .audio-support-settings__chapter-play:hover {
+    box-shadow: 0 0 0 2px var(--as-accent-40);
+    transform: scale(1.05);
+  }
 }
 
 .audio-support-settings__chapter-playing {
@@ -762,8 +837,8 @@ a.audio-support-settings__chapter-title:hover {
   width: 32px;
   height: 32px;
   border-radius: 50%;
-  border: 1px solid rgba(110, 160, 220, 0.6);
-  color: #a8ccff;
+  border: 1px solid var(--as-accent-40);
+  color: var(--as-accent);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -796,9 +871,9 @@ a.audio-support-settings__chapter-title:hover {
   gap: 2px;
   max-width: 220px;
   padding: 1px 6px;
-  border: 1px solid rgba(110, 160, 220, 0.45);
+  border: 1px solid var(--as-accent-40);
   border-radius: 999px;
-  background: rgba(70, 130, 220, 0.16);
+  background: var(--as-accent-12);
   font-size: 11px;
   line-height: 1.6;
 }
@@ -821,13 +896,18 @@ a.audio-support-settings__chapter-title:hover {
   transition: opacity 0.12s ease, color 0.12s ease;
 }
 
-.audio-support-settings__tag-chip:hover .audio-support-settings__tag-chip-remove,
 .audio-support-settings__tag-chip-remove:focus {
   opacity: 1;
 }
 
-.audio-support-settings__tag-chip-remove:hover {
-  color: #ff9b9b;
+@media (hover: hover) and (pointer: fine) {
+  .audio-support-settings__tag-chip:hover .audio-support-settings__tag-chip-remove {
+    opacity: 1;
+  }
+
+  .audio-support-settings__tag-chip-remove:hover {
+    color: var(--as-danger);
+  }
 }
 
 /* Touch devices have no hover, so the remove affordance must always be visible. */
@@ -850,9 +930,11 @@ a.audio-support-settings__chapter-title:hover {
   transition: background 0.12s ease, color 0.12s ease;
 }
 
-.audio-support-settings__tag-add-button:hover {
-  background: rgba(255, 255, 255, 0.12);
-  color: #fff;
+@media (hover: hover) and (pointer: fine) {
+  .audio-support-settings__tag-add-button:hover {
+    background: rgba(255, 255, 255, 0.12);
+    color: var(--as-text);
+  }
 }
 
 /* Tag popover. Opens downwards in a row, upwards inside the player bar (which
@@ -903,8 +985,10 @@ a.audio-support-settings__chapter-title:hover {
   cursor: pointer;
 }
 
-.audio-support-settings__tag-result:hover:not([disabled]) {
-  background: rgba(110, 160, 220, 0.25);
+@media (hover: hover) and (pointer: fine) {
+  .audio-support-settings__tag-result:hover:not([disabled]) {
+    background: var(--as-accent-24);
+  }
 }
 
 .audio-support-settings__tag-result[disabled] {
@@ -919,9 +1003,9 @@ a.audio-support-settings__chapter-title:hover {
 }
 
 .audio-support-settings__tag-create {
-  border: 1px solid rgba(110, 160, 220, 0.5);
+  border: 1px solid var(--as-accent-40);
   border-radius: 4px;
-  background: rgba(70, 130, 220, 0.2);
+  background: var(--as-accent-24);
   color: inherit;
   font: inherit;
   font-size: 12px;
@@ -930,8 +1014,10 @@ a.audio-support-settings__chapter-title:hover {
   cursor: pointer;
 }
 
-.audio-support-settings__tag-create:hover:not([disabled]) {
-  background: rgba(70, 130, 220, 0.35);
+@media (hover: hover) and (pointer: fine) {
+  .audio-support-settings__tag-create:hover:not([disabled]) {
+    background: var(--as-accent-40);
+  }
 }
 
 /* Inline player */
@@ -961,7 +1047,7 @@ a.audio-support-settings__chapter-title:hover {
   border-radius: 50%;
   border: 1px solid rgba(255, 255, 255, 0.25);
   background: transparent;
-  color: #fff;
+  color: var(--as-text);
   cursor: pointer;
   font-size: 12px;
   display: inline-flex;
@@ -969,8 +1055,10 @@ a.audio-support-settings__chapter-title:hover {
   justify-content: center;
 }
 
-.audio-support-settings__player-button:hover:not([disabled]) {
-  background: rgba(255, 255, 255, 0.12);
+@media (hover: hover) and (pointer: fine) {
+  .audio-support-settings__player-button:hover:not([disabled]) {
+    background: rgba(255, 255, 255, 0.12);
+  }
 }
 
 .audio-support-settings__player-button[disabled] {
@@ -979,12 +1067,15 @@ a.audio-support-settings__chapter-title:hover {
 }
 
 .audio-support-settings__player-button--play {
-  background: rgba(70, 130, 220, 0.9);
-  border-color: rgba(70, 130, 220, 0.9);
+  background: var(--as-accent);
+  color: var(--as-accent-ink);
+  border-color: var(--as-accent);
 }
 
-.audio-support-settings__player-button--play:hover:not([disabled]) {
-  background: rgba(90, 155, 245, 1);
+@media (hover: hover) and (pointer: fine) {
+  .audio-support-settings__player-button--play:hover:not([disabled]) {
+    box-shadow: 0 0 0 2px var(--as-accent-40);
+  }
 }
 
 .audio-support-settings__player-info {
@@ -1015,7 +1106,7 @@ a.audio-support-settings__chapter-title:hover {
   max-width: 360px;
   min-width: 90px;
   margin-left: auto;
-  accent-color: rgba(70, 130, 220, 0.9);
+  accent-color: var(--as-accent);
 }
 
 .audio-support-settings__player-time {
@@ -1033,7 +1124,7 @@ a.audio-support-settings__chapter-title:hover {
 
 .audio-support-settings__player-error {
   font-size: 11px;
-  color: #ff9b9b;
+  color: var(--as-danger);
   white-space: nowrap;
 }
 
@@ -1051,10 +1142,12 @@ a.audio-support-settings__chapter-title:hover {
   text-decoration: none;
 }
 
-.audio-support-settings__player-link:hover,
-.audio-support-settings__player-close:hover {
-  color: #fff;
-  background: rgba(255, 255, 255, 0.12);
+@media (hover: hover) and (pointer: fine) {
+  .audio-support-settings__player-link:hover,
+  .audio-support-settings__player-close:hover {
+    color: var(--as-text);
+    background: rgba(255, 255, 255, 0.12);
+  }
 }
 
 @media (max-width: 640px) {
@@ -1065,5 +1158,43 @@ a.audio-support-settings__chapter-title:hover {
   .audio-support-settings__player-seek {
     order: 20;
     flex-basis: 100%;
+  }
+}
+
+/* A coarse pointer has no hover, so the card's play button cannot wait for one:
+   it is on screen on every card, and its target grows past the 32px the rest of
+   the page already uses. The same goes for the row and player buttons. */
+@media (pointer: coarse) {
+  .audio-support-settings__scene-card-play {
+    opacity: 1;
+    pointer-events: auto;
+    width: 36px;
+    height: 36px;
+  }
+
+  .audio-support-settings__chapter-play,
+  .audio-support-settings__player-button {
+    width: 36px;
+    height: 36px;
+  }
+
+  .audio-support-settings__tag-chip-remove {
+    padding: 0 4px;
+  }
+}
+
+/* Motion is decoration here: cards lift, the playing icon pulses, the player
+   slides. Under reduce everything keeps its end state and simply gets there at
+   once — a near-zero duration rather than `animation: none`, so an animation
+   that ends in a visible state still ends in that state. */
+@media (prefers-reduced-motion: reduce) {
+  .audio-support-settings,
+  .audio-support-settings *,
+  .audio-support-settings *::before,
+  .audio-support-settings *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    scroll-behavior: auto !important;
   }
 }

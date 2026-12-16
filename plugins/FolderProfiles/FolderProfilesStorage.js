@@ -31,7 +31,6 @@
   }
 
   var current = S.makeDefaultConfig();
-  var listeners = [];
   var loading = null;
   var mode = "browser"; // "browser" | "server"
   // True from a failed read until a read or a write succeeds. `save()` refuses
@@ -75,17 +74,6 @@
     };
   }
 
-  function notify() {
-    var snapshot = clone(current);
-    listeners.slice().forEach(function (fn) {
-      try {
-        fn(snapshot);
-      } catch (err) {
-        console.error("Folder Profiles: config listener threw", err);
-      }
-    });
-  }
-
   function adopt(config) {
     current = S.sanitizeConfig(config);
     return current;
@@ -122,7 +110,6 @@
       .then(function (stored) {
         mode = "server";
         adopt(stored);
-        notify();
         readFailed = false;
         return get();
       })
@@ -174,7 +161,6 @@
         // Only a successful write becomes the in-memory baseline. The hook
         // reads the config on its next scan, so the write is what matters.
         adopt(snapshot);
-        notify();
         readFailed = false;
         loading = Promise.resolve(get());
         return { ok: true, mode: mode };
@@ -187,20 +173,17 @@
       });
   }
 
-  function subscribe(fn) {
-    if (typeof fn !== "function") return function () {};
-    listeners.push(fn);
-    return function () {
-      var index = listeners.indexOf(fn);
-      if (index !== -1) listeners.splice(index, 1);
-    };
-  }
-
+  // No subscription API: the settings page reads `get()` after its own load
+  // and save and keeps the draft itself, so nothing in the repository ever
+  // subscribed. A publisher with no subscribers is a promise the module cannot
+  // keep — a broadcast on a successful save would have announced values a
+  // second reader never asked for, and the 0.3.4 write discipline (adopt only
+  // after the server accepted the snapshot) is what the page actually depends
+  // on. Do not add one back without a consumer.
   window.FolderProfilesStorage = {
     get: get,
     load: load,
     save: save,
-    subscribe: subscribe,
     storageMode: storageMode,
     hasCsLib: hasCsLib,
   };

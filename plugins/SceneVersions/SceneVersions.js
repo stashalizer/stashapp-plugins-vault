@@ -102,25 +102,70 @@
     return decodeIds(raw);
   }
 
+  // The same slim selection FolderScenesDocument fetches: everything the cards,
+  // the folder path and the comparison table read, nothing else.
+  var RelatedScenesDocument = gql`
+    query SceneVersionsRelatedScenes($ids: [ID!]!, $perPage: Int!) {
+      findScenes(ids: $ids, filter: { per_page: $perPage }) {
+        scenes {
+          id
+          title
+          date
+          paths {
+            screenshot
+          }
+          studio {
+            name
+          }
+          files {
+            path
+            duration
+            width
+            height
+            video_codec
+            bit_rate
+          }
+        }
+      }
+    }
+  `;
+  // One request per chunk of ids instead of one per id: a scene with ten
+  // versions used to cost 1 + 10 round trips on open and another 10 on Discard.
+  var RELATED_SCENES_CHUNK = 100;
+
   async function loadScenesByIds(ids) {
     if (!ids || ids.length === 0) return [];
-    var results = await Promise.all(
-      ids.map(function (id) {
-        return apolloClient
-          .query({
-            query: GQL.FindSceneDocument,
-            variables: { id: id },
-            fetchPolicy: "no-cache",
-          })
-          .then(function (res) {
-            return res.data.findScene;
-          })
-          .catch(function () {
-            return null;
-          });
-      })
-    );
-    return results.filter(Boolean);
+    var byId = {};
+    for (var start = 0; start < ids.length; start += RELATED_SCENES_CHUNK) {
+      var chunk = ids.slice(start, start + RELATED_SCENES_CHUNK);
+      try {
+        var res = await apolloClient.query({
+          query: RelatedScenesDocument,
+          variables: { ids: chunk.map(String), perPage: chunk.length },
+          fetchPolicy: "no-cache",
+        });
+        var scenes =
+          (res && res.data && res.data.findScenes && res.data.findScenes.scenes) || [];
+        for (var i = 0; i < scenes.length; i++) {
+          var scene = scenes[i];
+          if (!scene || scene.id === undefined || scene.id === null) continue;
+          byId[String(scene.id)] = scene;
+        }
+      } catch (err) {
+        // The same degradation the per-id catch gave: a failed read loses that
+        // chunk of scenes, it does not fail the tab (the load error state is
+        // for a failed RelatedScenes read, not for a missing peer).
+        console.warn("SceneVersions: could not load related scenes", err);
+      }
+    }
+    // The caller renders them in the saved order, so map the answer back onto
+    // the ids that were asked for; an id the server did not return is skipped.
+    var out = [];
+    for (var k = 0; k < ids.length; k++) {
+      var found = byId[String(ids[k])];
+      if (found) out.push(found);
+    }
+    return out;
   }
 
   async function writeRelatedIds(sceneId, ids) {
@@ -147,8 +192,11 @@
     "Ignore:Smart Resolve",
     "Addtional Files Deleter: Scenes/Images: Ignore",
   ];
-  var protectionTagIdsPromise = null;
+  var protectionTagSetup = null;
+  var protectionTagReported = false;
 
+  // { id, created } — `created` is what lets a save tell the user that a tag it
+  // did not have before now exists in the library.
   async function findOrCreateTag(name) {
     var found = await apolloClient.query({
       query: gql`
@@ -165,7 +213,7 @@
       fetchPolicy: "no-cache",
     });
     var existing = found && found.data && found.data.findTags && found.data.findTags.tags;
-    if (existing && existing.length > 0) return existing[0].id;
+    if (existing && existing.length > 0) return { id: existing[0].id, created: false };
     var created = await apolloClient.mutate({
       mutation: gql`
         mutation SceneVersionsCreateTag($name: String!) {
@@ -174,26 +222,63 @@
       `,
       variables: { name: name },
     });
-    return created.data.tagCreate.id;
+    return { id: created.data.tagCreate.id, created: true };
   }
 
-  async function getProtectionTagIds() {
-    if (!protectionTagIdsPromise) {
-      protectionTagIdsPromise = Promise.all(PROTECTION_TAG_NAMES.map(findOrCreateTag));
+  /**
+   * Find or create the two protection tags and report what happened.
+   *
+   * Returns { ids, created, failed }: `ids` to tag the scenes with, `created`
+   * the names this call added to the tag library, `failed` the names that could
+   * not be created (logged — the caller turns them into a toast). The ids are
+   * cached; `created` / `failed` are one-shot, because creating tags in the
+   * library is a side effect the user should hear about once, not on every
+   * save. A total failure clears the cache so the next save retries.
+   */
+  async function getProtectionTagStatus() {
+    if (!protectionTagSetup) {
+      protectionTagSetup = Promise.all(
+        PROTECTION_TAG_NAMES.map(function (name) {
+          return findOrCreateTag(name).then(
+            function (result) {
+              return { name: name, id: result.id, created: result.created };
+            },
+            function (err) {
+              console.warn("SceneVersions: could not create protection tag \u201c" + name + "\u201d", err);
+              return { name: name, id: null, failed: true };
+            }
+          );
+        })
+      ).then(function (results) {
+        var anyOk = results.some(function (r) {
+          return r.id !== null;
+        });
+        if (!anyOk) protectionTagSetup = null;
+        return results;
+      });
     }
-    try {
-      return await protectionTagIdsPromise;
-    } catch (err) {
-      console.warn("SceneVersions: protection tag setup failed", err);
-      protectionTagIdsPromise = null;
-      return [];
+    var results = await protectionTagSetup;
+    var report = { ids: [], created: [], failed: [] };
+    results.forEach(function (r) {
+      if (r.id === null) report.failed.push(r.name);
+      else {
+        report.ids.push(r.id);
+        if (r.created) report.created.push(r.name);
+      }
+    });
+    if (protectionTagReported) {
+      report.created = [];
+      report.failed = [];
+    } else if (report.created.length > 0 || report.failed.length > 0) {
+      protectionTagReported = true;
     }
+    return report;
   }
 
-  async function applyProtectionTags(sceneId) {
+  async function applyProtectionTags(sceneId, tagIds) {
     try {
-      var tagIds = await getProtectionTagIds();
-      if (tagIds.length === 0) return;
+      if (!tagIds) tagIds = (await getProtectionTagStatus()).ids;
+      if (!tagIds || tagIds.length === 0) return;
       var result = await apolloClient.query({
         query: gql`
           query SceneVersionsSceneTags($id: ID!) {
@@ -245,22 +330,41 @@
     for (var j = 0; j < removed.length; j++) {
       peerTasks.push(removeBackLink(removed[j], currentSceneId));
     }
-    await Promise.allSettled(peerTasks);
+    // Counted, not discarded: the peer writes are best-effort, but "best
+    // effort" that nobody hears about reads as "everything worked".
+    var peerResults = await Promise.allSettled(peerTasks);
+    var failedPeers = 0;
+    for (var p = 0; p < peerResults.length; p++) {
+      if (peerResults[p].status === "rejected" || peerResults[p].value === false) failedPeers += 1;
+    }
 
     // Always write the current scene last, regardless of peer failures.
     await writeRelatedIds(currentSceneId, filteredNew);
 
+    var protection = { created: [], failed: [] };
     if (filteredNew.length > 0) {
-      var protectTasks = [applyProtectionTags(currentSceneId)];
-      for (var k = 0; k < added.length; k++) {
-        protectTasks.push(applyProtectionTags(added[k]));
+      // The tag setup is read once here so its one-shot report reaches the
+      // caller; the per-scene call then only writes tag_ids.
+      var status = await getProtectionTagStatus();
+      protection.created = status.created;
+      protection.failed = status.failed;
+      if (status.ids.length > 0) {
+        var protectTasks = [applyProtectionTags(currentSceneId, status.ids)];
+        for (var k = 0; k < added.length; k++) {
+          protectTasks.push(applyProtectionTags(added[k], status.ids));
+        }
+        await Promise.allSettled(protectTasks);
       }
-      await Promise.allSettled(protectTasks);
     }
 
-    return;
+    // What the save actually did, for the toast: which protection tags it had
+    // to create, which it could not, and how many peers did not take the
+    // back-link. The current scene's own write already succeeded either way.
+    return { createdTags: protection.created, failedTags: protection.failed, failedPeers: failedPeers };
   }
 
+  // true = the peer now points back (or already did), false = the write
+  // failed. The boolean is what lets syncBidirectional count failures.
   async function addBackLink(peerId, currentSceneId) {
     try {
       var existing = await readRelatedIds(peerId);
@@ -268,8 +372,10 @@
         existing.push(currentSceneId);
         await writeRelatedIds(peerId, existing);
       }
+      return true;
     } catch (err) {
       console.error("SceneVersions: failed to add back-link to " + peerId, err);
+      return false;
     }
   }
 
@@ -282,8 +388,10 @@
       if (filtered.length !== existing.length) {
         await writeRelatedIds(peerId, filtered);
       }
+      return true;
     } catch (err) {
       console.error("SceneVersions: failed to remove back-link from " + peerId, err);
+      return false;
     }
   }
 
@@ -774,10 +882,12 @@
       };
     }, [props.sceneId]);
     if (!count) return null;
+    // bg="secondary" rather than bg="info": Carbon Arc remaps .badge-secondary
+    // and .badge-primary but not Bootstrap 4's .badge-info, so the card badge
+    // was a bright cyan chip on the warm theme. The class keeps the pill shape.
     return h(Badge, {
       pill: true,
-      bg: "info",
-      text: "dark",
+      bg: "secondary",
       className: "scene-versions-card-badge",
       title: count + " related version" + (count === 1 ? "" : "s"),
     }, "Versions " + count);
@@ -961,6 +1071,48 @@
     var dirty = _f[0];
     var setDirty = _f[1];
     var loadedIdsRef = useRef([]);
+    // Announce "Unsaved changes" when the draft becomes dirty, not on every
+    // render while it stays dirty, and clear it the moment it is clean again.
+    useEffect(
+      function () {
+        if (dirty && !wasDirtyRef.current) setLiveMessage("Unsaved changes.");
+        else if (!dirty && wasDirtyRef.current) setLiveMessage("");
+        wasDirtyRef.current = dirty;
+      },
+      [dirty]
+    );
+    // Focus hand-off after a list change. One-shot: the pending target is
+    // consumed and cleared in the same pass. Losing the pressed button must
+    // not drop focus on <body>.
+    useEffect(function () {
+      var pending = pendingFocusRef.current;
+      if (!pending) return;
+      pendingFocusRef.current = null;
+      var node = null;
+      if (pending.kind === "card-remove" && pending.id) {
+        node = document.querySelector(
+          '.scene-versions-card[data-scene-id="' + pending.id + '"] .scene-versions-remove'
+        );
+      } else if (pending.kind === "suggestion-add" && pending.id) {
+        node = document.querySelector(
+          '.scene-versions-suggestion[data-scene-id="' + pending.id + '"] .scene-versions-suggestion__add'
+        );
+      }
+      if (!node) {
+        // Nothing left in the list to land on: hand the caret to the picker
+        // (or, if even that is missing, the edit region itself).
+        node =
+          document.querySelector(".scene-versions-picker input, .scene-versions-picker button, .scene-versions-picker [tabindex]") ||
+          document.querySelector(".scene-versions-edit");
+      }
+      if (node && typeof node.focus === "function") {
+        try {
+          node.focus({ preventScroll: true });
+        } catch (err) {
+          node.focus();
+        }
+      }
+    });
     // Guards the async "Show more suggestions" request: a rejected promise
     // used to leave suggestionLoadingMore true forever (no catch), which kept
     // the Show more button disabled for the rest of the tab's life.
@@ -995,6 +1147,16 @@
     var _n = useState([]);
     var phashSuggestions = _n[0];
     var setPhashSuggestions = _n[1];
+    // SV-7: what the tab's polite live region says. Set on the transition into
+    // "unsaved" (once, not on every render while dirty) and cleared when the
+    // draft is saved or discarded.
+    var _live = useState("");
+    var liveMessage = _live[0];
+    var setLiveMessage = _live[1];
+    var wasDirtyRef = useRef(false);
+    // SV-6: where focus should land after the next render, because the control
+    // that was just pressed (an Add or a Remove) is about to disappear.
+    var pendingFocusRef = useRef(null);
     var Toast = hooks.useToast();
 
     // Restrict the scene picker to the current scene's folder so the
@@ -1172,6 +1334,15 @@
       var newIds = relatedIds.filter(function (id) {
         return id !== removeId;
       });
+      // Focus goes to the next card's Remove, else the previous card's, else
+      // the picker — the pressed button is about to be unmounted.
+      var at = relatedScenes.findIndex(function (s) {
+        return String(s.id) === removeId;
+      });
+      var neighbour = at === -1 ? null : relatedScenes[at + 1] || relatedScenes[at - 1] || null;
+      pendingFocusRef.current = neighbour
+        ? { kind: "card-remove", id: String(neighbour.id) }
+        : { kind: "picker" };
       setRelatedIds(newIds);
       setDirty(!shallowEqual(newIds, loadedIdsRef.current));
       setRelatedScenes(function (prev) {
@@ -1179,7 +1350,7 @@
           return String(s.id) !== removeId;
         });
       });
-    }, [relatedIds]);
+    }, [relatedIds, relatedScenes]);
 
     var handleSave = useCallback(function () {
       setSaving(true);
@@ -1188,12 +1359,36 @@
       // hidden if it ever is.
       setSaveError(null);
       syncBidirectional(scene.id, relatedIds, loadedIdsRef.current)
-        .then(function () {
+        .then(function (result) {
           loadedIdsRef.current = relatedIds.slice();
           setDirty(false);
           setSaving(false);
           setSaveError(null);
           Toast.success("Related scenes updated");
+          // SV-3: creating the protection tags is a visible side effect on the
+          // tag library, so the save that caused it says so — once.
+          var created = (result && result.createdTags) || [];
+          if (created.length > 0) {
+            Toast.info(
+              "Created protection tag" + (created.length === 1 ? "" : "s") + ": " + created.join(", ")
+            );
+          }
+          var failedTags = (result && result.failedTags) || [];
+          if (failedTags.length > 0) {
+            Toast.warning(
+              "Could not create the protection tag: " + failedTags.join(", ") +
+                ". The link was saved; the cleaners may not skip these scenes."
+            );
+          }
+          // SV-7: peer writes are best-effort, but a failure is reported
+          // rather than only logged: this scene's own link did land.
+          var failedPeers = (result && result.failedPeers) || 0;
+          if (failedPeers > 0) {
+            Toast.warning(
+              failedPeers + " back-link update" + (failedPeers === 1 ? "" : "s") +
+                " failed \u2014 this scene was saved, but the other scene may not show the link yet."
+            );
+          }
         })
         .catch(function (err) {
           console.error("SceneVersions: save failed", err);
@@ -1224,6 +1419,16 @@
       var sid = String(suggestedScene.id);
       // Only add if not already in the list
       if (relatedIds.indexOf(sid) !== -1) return;
+      // The row that was clicked leaves the suggestion list, so the caret goes
+      // to the next suggestion's Add (or the one above it, or the picker when
+      // that was the last suggestion).
+      var at = visibleSuggestions.findIndex(function (s) {
+        return String(s.id) === sid;
+      });
+      var next = at === -1 ? null : visibleSuggestions[at + 1] || visibleSuggestions[at - 1] || null;
+      pendingFocusRef.current = next
+        ? { kind: "suggestion-add", id: String(next.id) }
+        : { kind: "picker" };
       var newIds = relatedIds.concat([sid]);
       setRelatedIds(newIds);
       setDirty(!shallowEqual(newIds, loadedIdsRef.current));
@@ -1231,7 +1436,7 @@
       setRelatedScenes(function (prev) {
         return prev.concat([suggestedScene]);
       });
-    }, [relatedIds]);
+    }, [relatedIds, visibleSuggestions]);
 
     /**
      * Reveal the next slice of candidates.
@@ -1282,13 +1487,14 @@
       return h(
         "div",
         { className: "scene-versions-loading" },
+        // The spinner is decoration; the text is the status. Having role=status
+        // AND aria-hidden on the same node cancelled both out.
         h(Spinner, {
           animation: "border",
           size: "sm",
-          role: "status",
           "aria-hidden": "true",
         }),
-        h("span", null, "Loading related scenes\u2026")
+        h("span", { role: "status" }, "Loading related scenes\u2026")
       );
     }
 
@@ -1365,6 +1571,15 @@
             )
           )
         : null,
+      // One polite status line for the whole tab (SV-6/SV-7): "Saving…" while a
+      // save is in flight, the one-shot "Unsaved changes." when the draft first
+      // becomes dirty, and empty again once it is clean. Visually hidden — the
+      // badge and the Save button carry the same words on screen.
+      h(
+        "span",
+        { className: "scene-versions-sr", role: "status", "aria-live": "polite" },
+        saving ? "Saving\u2026" : liveMessage
+      ),
       // Related scenes list (shown first so the user sees what's linked
       // immediately on opening the tab, without scrolling past the editor)
       h(
@@ -1392,7 +1607,7 @@
           : relatedScenes.map(function (s) {
               return h(
                 "div",
-                { key: s.id, className: "scene-versions-card" },
+                { key: s.id, className: "scene-versions-card", "data-scene-id": String(s.id) },
                 h(
                   Link,
                   {
@@ -1440,8 +1655,11 @@
                       variant: "outline-danger",
                       size: "sm",
                       className: "scene-versions-remove",
-                      title: "Remove this related scene",
-                      "aria-label": "Remove this related scene",
+                      // SV-6: the visible text stays "Remove"; the name says
+                      // which scene, because every card's button was called the
+                      // same thing.
+                      title: "Remove " + sceneTitle(s) + " from related scenes",
+                      "aria-label": "Remove " + sceneTitle(s) + " from related scenes",
                       onClick: function (evt) {
                         evt.preventDefault();
                         evt.stopPropagation();
@@ -1454,22 +1672,27 @@
               );
             })
       ),
-      // Edit region: picker + actions
+      // Edit region: picker + actions. tabIndex -1 so it can take the caret
+      // when a list change leaves nothing else to focus (see the focus effect).
       h(
         "div",
-        { className: "scene-versions-edit" },
+        { className: "scene-versions-edit", tabIndex: -1 },
         h(
           "label",
           { className: "scene-versions-label" },
           "Link alternate versions of this scene (filtered to the same folder)"
         ),
-        h(components.SceneIDSelect, {
-          ids: relatedIds,
-          isMulti: true,
-          excludeIds: [scene.id],
-          extraCriteria: folderCriteria,
-          onSelect: handleSelect,
-        }),
+        h(
+          "div",
+          { className: "scene-versions-picker" },
+          h(components.SceneIDSelect, {
+            ids: relatedIds,
+            isMulti: true,
+            excludeIds: [scene.id],
+            extraCriteria: folderCriteria,
+            onSelect: handleSelect,
+          })
+        ),
         h(
           "div",
           { className: "scene-versions-actions" },
@@ -1477,8 +1700,10 @@
             ? h(
                 Badge,
                 {
-                  bg: "warning",
-                  text: "dark",
+                  // secondary, not warning: Carbon Arc remaps the badge
+                  // variants it knows (.badge-secondary / .badge-primary) and
+                  // Bootstrap 4's .badge-warning stayed a bright yellow block.
+                  bg: "secondary",
                   className: "scene-versions-dirty-badge",
                 },
                 "Unsaved changes"
@@ -1515,11 +1740,12 @@
               ? h(
                   React.Fragment,
                   null,
+                  // Decoration: the words are in the button text and in the
+                  // tab's live region, both of which a screen reader reaches.
                   h(Spinner, {
                     as: "span",
                     animation: "border",
                     size: "sm",
-                    role: "status",
                     "aria-hidden": "true",
                   }),
                   " Saving\u2026"
@@ -1597,7 +1823,7 @@
               visibleSuggestions.map(function (s) {
                 return h(
                   "div",
-                  { key: s.id, className: "scene-versions-suggestion" },
+                  { key: s.id, className: "scene-versions-suggestion", "data-scene-id": String(s.id) },
                   s.paths && s.paths.screenshot
                     ? h("img", {
                         className: "scene-versions-suggestion__thumb",
@@ -1623,8 +1849,8 @@
                       variant: "outline-primary",
                       size: "sm",
                       className: "scene-versions-suggestion__add",
-                      title: "Add this scene as a related version",
-                      "aria-label": "Add this scene as a related version",
+                      title: "Add " + sceneTitle(s) + " as a related version",
+                      "aria-label": "Add " + sceneTitle(s) + " as a related version",
                       onClick: function (evt) {
                         evt.preventDefault();
                         evt.stopPropagation();
@@ -1672,7 +1898,7 @@
               phashSuggestions.scenes.map(function (s) {
                 return h(
                   "div",
-                  { key: "phash-" + s.id, className: "scene-versions-suggestion" },
+                  { key: "phash-" + s.id, className: "scene-versions-suggestion", "data-scene-id": String(s.id) },
                   s.paths && s.paths.screenshot
                     ? h("img", { className: "scene-versions-suggestion__thumb", src: s.paths.screenshot, alt: "", loading: "lazy" })
                     : h("div", { className: "scene-versions-suggestion__thumb scene-versions-suggestion__thumb--placeholder" }),
@@ -1681,6 +1907,8 @@
                     variant: "outline-primary",
                     size: "sm",
                     className: "scene-versions-suggestion__add",
+                    title: "Add " + sceneTitle(s) + " as a related version",
+                    "aria-label": "Add " + sceneTitle(s) + " as a related version",
                     onClick: function (evt) {
                       evt.preventDefault();
                       evt.stopPropagation();
@@ -1891,6 +2119,27 @@
     arr.splice(insertIdx, 0, newElement);
     return React.createElement(React.Fragment, null, arr);
   }
+
+  // Pure helpers, exposed for the test suite (the plugin has no other entry
+  // point for them — everything above is closed over by the IIFE).
+  window.SceneVersions = {
+    encodeIds: encodeIds,
+    decodeIds: decodeIds,
+    excludeSelf: excludeSelf,
+    shallowEqual: shallowEqual,
+    sceneTitle: sceneTitle,
+    getFolderPath: getFolderPath,
+    sceneFileName: sceneFileName,
+    normalizeFileName: normalizeFileName,
+    bigramSet: bigramSet,
+    similarityScore: similarityScore,
+    mergeScenePool: mergeScenePool,
+    sceneFileSummary: sceneFileSummary,
+    loadScenesByIds: loadScenesByIds,
+    getProtectionTagStatus: getProtectionTagStatus,
+    syncBidirectional: syncBidirectional,
+    PROTECTION_TAG_NAMES: PROTECTION_TAG_NAMES.slice(),
+  };
 
   try {
     PluginApi.patch.before("ScenePage.Tabs", function (props) {

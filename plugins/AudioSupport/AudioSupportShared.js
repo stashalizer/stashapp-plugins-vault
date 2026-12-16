@@ -259,6 +259,93 @@
     );
   }
 
+  // --- embedded cover extraction (settings page) --------------------------
+
+  /**
+   * Where to read a scene's file from when looking for embedded art.
+   *
+   * `paths.stream` is Stash's own stream URL and already carries the `?apikey=`
+   * an authenticated install needs — it is the same URL the inline player
+   * plays. Building "/scene/<id>/stream" by hand, which is what the extractor
+   * used to do, answers 401 on those installs. The hand-built path survives
+   * only for a scene object with no `paths` at all, and `fallback` says so.
+   */
+  function coverStreamUrl(scene) {
+    if (scene && scene.paths && scene.paths.stream) {
+      return { url: scene.paths.stream, fallback: false };
+    }
+    var id = scene && scene.id;
+    if (id === undefined || id === null || id === "") return { url: "", fallback: true };
+    return { url: "/scene/" + encodeURIComponent(String(id)) + "/stream", fallback: true };
+  }
+
+  /**
+   * What one jsmediatags attempt came to.
+   *
+   * The library reports "the request failed" and "this file has no tag I can
+   * read" through the same callback shape, and the extractor used to fold both
+   * into "no embedded art" — so a 401 on an API-key install was reported as a
+   * library without covers, and the reason was lost. Only two outcomes are
+   * about the file (`noart`, `unsupported`); the rest carry the reason a
+   * request failed.
+   */
+  function coverOutcomeFromError(err) {
+    var type = err && err.type;
+    var status = err && err.xhr && typeof err.xhr.status === "number" ? err.xhr.status : 0;
+
+    if (type === "xhr") {
+      if (status === 401 || status === 403) return { outcome: "unauthorized", detail: "HTTP " + status };
+      if (!status) return { outcome: "network", detail: "the request did not reach the server" };
+      return { outcome: "http", detail: "HTTP " + status };
+    }
+    // "No suitable tag reader" — the container is not ID3, MP4 or FLAC.
+    if (type === "tagFormat") return { outcome: "unsupported", detail: "no tag jsmediatags can read" };
+
+    var info = err && (err.info || err.message);
+    if (!info && typeof err === "string") info = err;
+    return { outcome: "parse", detail: info ? String(info) : "unreadable tag data" };
+  }
+
+  /**
+   * The sentence the Covers tab ends with. Every outcome is counted on its own
+   * so "12 had no embedded art" can never stand in for "12 were refused by the
+   * server": the first is a fact about the library, the second is a fact about
+   * how the request was made.
+   *
+   * `stats` keys: total, cover, noart, unsupported, unauthorized, network,
+   * http, parse, write, fallback.
+   */
+  function coverSummary(stats) {
+    var s = stats || {};
+    var total = s.total || 0;
+    var extracted = s.cover || 0;
+    var parts = [
+      "Extracted " + extracted + " cover" + (extracted === 1 ? "" : "s") +
+        " from " + total + " scene" + (total === 1 ? "" : "s") + ".",
+    ];
+    if (s.noart) parts.push(s.noart + " had no embedded art.");
+    if (s.unsupported) {
+      parts.push(
+        s.unsupported + (s.unsupported === 1 ? " is a format" : " are formats") +
+          " jsmediatags cannot read (e.g. OGG)."
+      );
+    }
+    if (s.unauthorized) {
+      parts.push(
+        s.unauthorized + (s.unauthorized === 1 ? " was" : " were") +
+          " refused by the server (HTTP 401/403): the stream URL was not accepted."
+      );
+    }
+    if (s.network) parts.push(s.network + " could not reach the server.");
+    if (s.http) parts.push(s.http + " answered with an error status.");
+    if (s.parse) parts.push(s.parse + " could not be parsed.");
+    if (s.write) parts.push(s.write + " could not be saved as a cover.");
+    if (s.fallback) {
+      parts.push(s.fallback + " used a hand-built stream path because the scene carried no paths.stream.");
+    }
+    return parts.join(" ");
+  }
+
   root.AudioSupportShared = {
     LINK_PREFIX: LINK_PREFIX,
     LINK_VALUE: LINK_VALUE,
@@ -279,5 +366,8 @@
     reverseSceneFilter: reverseSceneFilter,
     audioSceneFilter: audioSceneFilter,
     videoSceneFilter: videoSceneFilter,
+    coverStreamUrl: coverStreamUrl,
+    coverOutcomeFromError: coverOutcomeFromError,
+    coverSummary: coverSummary,
   };
 })(typeof window !== "undefined" ? window : this);

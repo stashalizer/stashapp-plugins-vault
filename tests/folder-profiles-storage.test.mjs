@@ -18,6 +18,12 @@
  *      concurrent save could observe a half-updated state. One snapshot per
  *      call is written, adopted on success and discarded on failure.
  *
+ * Since 0.3.5 the module also publishes no subscription API (FP-7): the old
+ * `subscribe`/`notify` pair had no caller anywhere in the repository, so it
+ * was a broadcast of values nobody listened to. `get()` after a resolved
+ * `load()`/`save()` is the whole contract the page uses, and that is asserted
+ * here rather than assumed.
+ *
  * FolderProfilesStorage.js is a browser IIFE over `window.FolderProfilesShared`
  * and `window.csLib`, so it runs in a node:vm sandbox with a minimal csLib
  * stub; values crossing the realm boundary are snapped with JSON.
@@ -31,13 +37,13 @@ import assert from "node:assert/strict";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const pluginDir = path.join(here, "..", "plugins", "FolderProfiles");
-const read = (name) => readFileSync(path.join(pluginDir, name), "utf8");
+// Normalized so a Windows checkout with CRLF reads the same text (see .gitattributes).
+const read = (name) => readFileSync(path.join(pluginDir, name), "utf8").replace(/\r\n?/g, "\n");
 const snap = (value) => JSON.parse(JSON.stringify(value));
 
 function loadStorage(options = {}) {
   const reads = [];
   const writes = [];
-  const notifications = [];
 
   const csLib = options.noCsLib
     ? undefined
@@ -66,11 +72,8 @@ function loadStorage(options = {}) {
 
   const Store = sandbox.window.FolderProfilesStorage;
   assert.ok(Store, "the storage module registers on window");
-  Store.subscribe(function (config) {
-    notifications.push(snap(config));
-  });
 
-  return { Store, reads, writes, notifications };
+  return { Store, reads, writes };
 }
 
 const SAVED = {
@@ -121,7 +124,6 @@ test("a failed load rejects, is not memoized, and a retry reads again", async ()
   await assert.rejects(h.Store.load(), /network down/);
   assert.equal(h.Store.storageMode(), "browser");
   assert.deepEqual(snap(h.Store.get().rules), [], "defaults only — the failed read adopted nothing");
-  assert.equal(h.notifications.length, 0, "a failed read notifies nobody");
 
   fail = false;
   const loaded = await h.Store.load();
@@ -129,7 +131,7 @@ test("a failed load rejects, is not memoized, and a retry reads again", async ()
   assert.equal(h.Store.storageMode(), "server");
   assert.equal(loaded.rules.length, 1);
   assert.equal(loaded.rules[0].id, "saved");
-  assert.equal(h.notifications.length, 1, "a successful read notifies once");
+  assert.deepEqual(snap(h.Store.get().rules), snap(loaded.rules), "a successful read is what get() then returns");
 
   const again = await h.Store.load();
   assert.equal(h.reads.length, 2, "a successful load is memoized for later callers");
@@ -165,7 +167,6 @@ test("save adopts nothing until the write resolves, and writes a sanitized snaps
   assert.deepEqual(h.writes[0][1].rules[0].tags, ["Music", "BGM"], "string tags are written as an array");
   assert.equal(h.writes[0][1].rules[0].studio, "Studio");
   assert.deepEqual(snap(h.Store.get().rules), [], "get() still returns the old value while the write is in flight");
-  assert.equal(h.notifications.length, 0, "no notify before the write succeeds");
 
   release(true);
   const result = await pending;
@@ -173,7 +174,6 @@ test("save adopts nothing until the write resolves, and writes a sanitized snaps
   assert.equal(result.mode, "server");
   assert.equal(h.Store.storageMode(), "server");
   assert.deepEqual(snap(h.Store.get().rules.map((rule) => rule.id)), ["r1"], "adopt happens only after success");
-  assert.equal(h.notifications.length, 1, "notify happens only after success");
 });
 
 test("a failed save keeps the last saved config and the server mode", async () => {
@@ -190,7 +190,6 @@ test("a failed save keeps the last saved config and the server mode", async () =
   assert.equal(result.mode, "server", "a write failure must not flip the mode to browser");
   assert.equal(result.error.message, "write failed");
   assert.deepEqual(snap(h.Store.get()), snap(loaded), "memory still holds the saved rules, not the draft");
-  assert.equal(h.notifications.length, 1, "only the successful load notified; the failed save did not");
   assert.deepEqual(snap(await h.Store.load()), snap(loaded), "the memoized load still returns the saved rules");
 });
 
@@ -230,4 +229,29 @@ test("without csLib load rejects explicitly every time and save reports the miss
   assert.equal(result.mode, "browser");
   assert.match(result.error.message, /CommunityScriptsUILibrary is not installed/);
   assert.equal(h.writes.length, 0);
+});
+
+test("the module publishes no subscription API, because nothing ever subscribed", async () => {
+  // FP-7: `subscribe`/`notify`/`listeners` had zero callers in the repository.
+  // A publisher with no subscribers is worse than no publisher: it reads like
+  // a contract the page depends on, and the one it would have announced
+  // (a broadcast after a successful save) was never something the page used —
+  // the page calls get() and keeps its own draft.
+  const h = loadStorage();
+  assert.deepEqual(
+    Object.keys(h.Store).sort(),
+    ["get", "hasCsLib", "load", "save", "storageMode"],
+    "get/load/save/storageMode/hasCsLib is the whole surface"
+  );
+
+  const settings = read("FolderProfilesSettings.js");
+  const hook = read("FolderProfilesHook.js");
+  for (const [name, source] of [["the settings page", settings], ["the hook", hook]]) {
+    assert.equal(/\.subscribe\s*\(/.test(source), false, name + " subscribes to nothing");
+  }
+
+  // The behaviour the page does depend on still holds: an adopted config is
+  // readable through get(), and a failed write leaves the last one in place.
+  const loaded = await h.Store.load();
+  assert.deepEqual(snap(h.Store.get()), snap(loaded));
 });

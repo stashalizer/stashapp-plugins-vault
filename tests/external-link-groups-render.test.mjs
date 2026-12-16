@@ -410,10 +410,20 @@ test("the settings page renders the configured rows", () => {
   );
   assert.equal(rowClasses.length, 3, "one row per configured domain");
 
+  // EG-3: the field is named after the row it edits ("Domains for row 1 —
+  // onlyfans.com"), so six rows no longer answer to the same "Domains".
   const domainInputs = settingsOut
-    .filter((node) => node.type === "input" && node.props["aria-label"] === "Domains")
+    .filter((node) => node.type === "input" && /^Domains for row \d+/.test(String(node.props["aria-label"])))
     .map((node) => node.props.value);
   assert.deepEqual(domainInputs, ["onlyfans.com", "tiktok.com", "twitter.com"]);
+  const labels = settingsOut
+    .filter((node) => node.type === "input" && /^Domains for row \d+/.test(String(node.props["aria-label"])))
+    .map((node) => node.props["aria-label"]);
+  assert.deepEqual(labels, [
+    "Domains for row 1 — onlyfans.com",
+    "Domains for row 2 — tiktok.com",
+    "Domains for row 3 — twitter.com",
+  ]);
 });
 
 test("the settings page registers a route and a tools card", () => {

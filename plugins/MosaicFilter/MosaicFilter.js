@@ -131,6 +131,8 @@
   // paints (a 125 Hz mouse delivers several per frame), so renders are
   // batched into at most one per animation frame.
   let renderScheduled = false;
+  // Same idea for the window resize: see scheduleLayout().
+  let layoutScheduled = false;
   // Follow mode: the latest cursor position still waiting to be turned into
   // rect percentages. Resolved inside the scheduled render, not in the event
   // handler.
@@ -2421,10 +2423,21 @@
 
   // Keyboard shortcuts live here rather than in the panel so they work while
   // the chrome is collapsed or faded out.
+  // <input> is not one thing: a range slider, a checkbox, a radio or a colour
+  // well cannot receive typed text. Treating every input as a text field is why
+  // Alt+M and the other shortcuts stopped working while a slider had focus —
+  // the blur handler could not tell the two apart.
+  const NON_TEXT_INPUT_TYPES = /^(button|checkbox|color|file|hidden|image|radio|range|reset|submit)$/;
+
   function isTypingTarget(el) {
     if (!el || el.nodeType !== 1) return false;
     const tag = el.tagName.toLowerCase();
-    return tag === "input" || tag === "textarea" || tag === "select" || el.isContentEditable === true;
+    if (tag === "textarea" || tag === "select") return true;
+    if (tag === "input") {
+      const type = String(el.type || "text").toLowerCase();
+      return !NON_TEXT_INPUT_TYPES.test(type);
+    }
+    return el.isContentEditable === true;
   }
 
   document.addEventListener("keydown", function (e) {
@@ -2463,13 +2476,28 @@
   // Re-position the regions on window resize so the percentages stay right.
   // The control bar is re-measured too: Stash's bar height changes with the
   // player size at some breakpoints.
+  //
+  // Resizing a window fires many events per painted frame, and each one used
+  // to read layout three times over (the control bar, the player box, the
+  // pill) — a forced synchronous layout per event. Coalesced into one rAF, the
+  // way pointer moves already are: one pass per frame, and the last size wins.
+  function scheduleLayout() {
+    if (layoutScheduled) return;
+    layoutScheduled = true;
+    window.requestAnimationFrame(function () {
+      layoutScheduled = false;
+      if (!player) return;
+      syncPlayerMetrics();
+      renderFilters();
+      // A smaller frame can leave a dragged pill (and the panel under it)
+      // outside the picture.
+      placeChrome();
+    });
+  }
+
   window.addEventListener("resize", function () {
     if (!player) return;
-    syncPlayerMetrics();
-    renderFilters();
-    // A smaller frame can leave a dragged pill (and the panel under it) outside
-    // the picture.
-    placeChrome();
+    scheduleLayout();
   });
 
   // Fullscreen swaps the player box for the viewport, so both the control-bar

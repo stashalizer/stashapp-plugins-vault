@@ -1,55 +1,85 @@
-/* ── Scene Versions Tab ───────────────────────────────────────────── */
+/* ── Scene Versions Tab ─────────────────────────────────────────────
+ *
+ * Same rules as every other plugin surface in this repo:
+ *   - colours come from the host: Carbon Arc's tokens (--ca-*) or Bootstrap 5's
+ *     --bs-*, then a literal that suits the stock dark UI;
+ *   - type is in px (title 15px > body 14px > meta 13px, nothing below 12px),
+ *     so a rem-based root cannot rescale the tab or invert the hierarchy;
+ *   - the focus ring is the theme's accent, not a fixed blue;
+ *   - hover states sit behind `@media (hover: hover) and (pointer: fine)`.
+ */
 
 .scene-versions-tab {
-  padding: 1rem 0;
+  padding: 16px 0;
 }
 
 /* Tab label count badge (rendered inside the scene page tab strip) */
 .scene-versions-tab-count {
-  margin-left: 0.4rem;
-  font-size: 0.7rem;
+  margin-left: 6px;
+  font-size: 12px;
   font-weight: 600;
-  padding: 0.25em 0.5em;
+  padding: 2px 6px;
   vertical-align: middle;
 }
 
 /* Edit region: picker + actions */
 .scene-versions-edit {
-  padding: 1rem;
-  border: 1px solid var(--border-color, rgba(128, 128, 128, 0.3));
-  border-radius: 0.5rem;
-  background: var(--card-bg, transparent);
+  padding: 16px;
+  border: 1px solid var(--bs-border-color, rgba(128, 128, 128, 0.3));
+  border-radius: 8px;
+  background: var(--bs-tertiary-bg, transparent);
+}
+
+/* Programmatic focus target (see the focus effect in the script): the region
+   takes the caret when a list change leaves nothing else to focus. */
+.scene-versions-edit:focus {
+  outline: none;
 }
 
 .scene-versions-label {
   display: block;
-  margin-bottom: 0.5rem;
+  margin-bottom: 8px;
   font-weight: 600;
-  font-size: 0.9rem;
+  font-size: 14px;
 }
 
 .scene-versions-actions {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 0.5rem;
-  margin-top: 0.75rem;
-  padding-top: 0.75rem;
-  border-top: 1px solid var(--border-color, rgba(128, 128, 128, 0.25));
+  gap: 8px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--bs-border-color, rgba(128, 128, 128, 0.25));
 }
 
 .scene-versions-dirty-badge {
   margin-right: auto;
-  font-size: 0.75rem;
+  font-size: 12px;
   font-weight: 600;
+}
+
+/* Visually hidden, still announced: the tab's polite status line ("Saving…",
+   "Unsaved changes."). Same recipe as .elg-set__sr / .mosaic-filter-settings__sr. */
+.scene-versions-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
 }
 
 /* Related scenes list (shown at the top of the tab) */
 .scene-versions-list {
   display: flex;
   flex-direction: column;
-  gap: 0.75rem;
-  margin-bottom: 1.5rem;
+  gap: 12px;
+  margin-bottom: 24px;
 }
 
 /* Card row */
@@ -57,27 +87,20 @@
   display: flex;
   align-items: stretch;
   gap: 0;
-  border: 1px solid var(--border-color, rgba(128, 128, 128, 0.3));
-  border-radius: 0.5rem;
-  background: var(--card-bg, transparent);
+  border: 1px solid var(--bs-border-color, rgba(128, 128, 128, 0.3));
+  border-radius: 8px;
+  background: var(--bs-tertiary-bg, transparent);
   overflow: hidden;
   transition: background-color 120ms ease, box-shadow 120ms ease, border-color 120ms ease;
 }
 
-.scene-versions-card:hover {
-  background: var(--card-bg-hover, rgba(128, 128, 128, 0.08));
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.08);
-  border-color: var(--border-color-hover, rgba(128, 128, 128, 0.5));
-}
-
-/* Clickable body of the card (screenshot + info) */
 .scene-versions-card__body {
   display: flex;
   align-items: center;
-  gap: 0.75rem;
+  gap: 12px;
   flex: 1;
   min-width: 0;
-  padding: 0.75rem;
+  padding: 12px;
   text-decoration: none;
   color: inherit;
 }
@@ -89,7 +112,9 @@
 }
 
 .scene-versions-card__body:focus-visible {
-  outline: 2px solid var(--primary, rgba(70, 130, 220, 0.85));
+  /* The theme's accent: --ca-arc on Carbon Arc, then the host primary, then the
+     Bootstrap 4 blue the tab was drawn against. */
+  outline: 2px solid var(--ca-arc, var(--bs-primary, #137cbd));
   outline-offset: -2px;
 }
 
@@ -98,17 +123,17 @@
   width: 120px;
   aspect-ratio: 16 / 9;
   object-fit: cover;
-  border-radius: 0.35rem;
+  border-radius: 6px;
   flex-shrink: 0;
-  background: var(--secondary-bg, rgba(128, 128, 128, 0.15));
-  border: 1px solid var(--border-color, rgba(128, 128, 128, 0.2));
+  background: var(--bs-secondary-bg, rgba(128, 128, 128, 0.15));
+  border: 1px solid var(--bs-border-color, rgba(128, 128, 128, 0.2));
 }
 
 .scene-versions-thumb--placeholder {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: var(--secondary-bg, rgba(128, 128, 128, 0.15));
+  background: var(--bs-secondary-bg, rgba(128, 128, 128, 0.15));
 }
 
 /* Placeholder spinner pseudo-elements — shared pattern:
@@ -119,7 +144,7 @@
 .scene-versions-suggestion__thumb--placeholder::after {
   content: "";
   border-radius: 50%;
-  border: 2px solid var(--border-color, rgba(128, 128, 128, 0.35));
+  border: 2px solid var(--bs-border-color, rgba(128, 128, 128, 0.35));
   border-top-color: transparent;
 }
 
@@ -146,47 +171,64 @@
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 0.25rem;
+  gap: 4px;
 }
 
+/* 15px: the card title is the largest text in the tab — it used to be 13.3px
+   at a 14px root, i.e. smaller than the 15px body copy beside it. */
 .scene-versions-card__title {
   font-weight: 600;
-  font-size: 0.95rem;
+  font-size: 15px;
   line-height: 1.25;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: var(--body-color, inherit);
+  color: var(--bs-body-color, inherit);
 }
 
 .scene-versions-card__meta {
   display: flex;
   align-items: center;
-  gap: 0.65rem;
+  gap: 10px;
   flex-wrap: wrap;
-  font-size: 0.8rem;
-  color: var(--text-muted, rgba(128, 128, 128, 0.85));
+  font-size: 13px;
+  color: var(--bs-secondary-color, rgba(128, 128, 128, 0.85));
 }
 
 .scene-versions-card__meta > span + span::before {
   content: "\2022";
-  margin-right: 0.65rem;
-  color: var(--text-muted, rgba(128, 128, 128, 0.6));
+  margin-right: 10px;
+  color: var(--bs-secondary-color, rgba(128, 128, 128, 0.6));
 }
 
 /* Remove button */
 .scene-versions-card__actions {
   display: flex;
   align-items: center;
-  padding: 0.5rem 0.75rem;
-  border-left: 1px solid var(--border-color, rgba(128, 128, 128, 0.2));
+  padding: 8px 12px;
+  border-left: 1px solid var(--bs-border-color, rgba(128, 128, 128, 0.2));
 }
 
 .scene-versions-remove {
   flex-shrink: 0;
   line-height: 1.2;
-  font-size: 0.8rem;
+  font-size: 13px;
   white-space: nowrap;
+}
+
+/* The buttons keep their Bootstrap variant for shape and size; the colours
+   come from the host tokens, because Carbon Arc remaps `.btn-primary` only —
+   an outline-* utility lands on stock blue (or stock red) there. */
+.scene-versions-remove.btn-outline-danger {
+  color: var(--bs-danger, #e46d75);
+  border-color: var(--bs-danger, #e46d75);
+  background: transparent;
+}
+
+.scene-versions-suggestion__add.btn-outline-primary {
+  color: var(--ca-arc, var(--bs-primary, #137cbd));
+  border-color: var(--ca-arc, var(--bs-primary, #137cbd));
+  background: transparent;
 }
 
 /* Empty state */
@@ -195,40 +237,35 @@
   flex-direction: column;
   align-items: center;
   text-align: center;
-  padding: 2rem 1rem;
-  color: var(--text-muted, rgba(128, 128, 128, 0.9));
-  border: 1px dashed var(--border-color, rgba(128, 128, 128, 0.4));
-  border-radius: 0.5rem;
-  background: var(--card-bg, transparent);
+  padding: 32px 16px;
+  color: var(--bs-secondary-color, rgba(128, 128, 128, 0.9));
+  border: 1px dashed var(--bs-border-color, rgba(128, 128, 128, 0.4));
+  border-radius: 8px;
+  background: var(--bs-tertiary-bg, transparent);
 }
 
 .scene-versions-empty__illustration {
   width: 56px;
   height: 56px;
-  margin-bottom: 0.75rem;
+  margin-bottom: 12px;
   border-radius: 50%;
-  background: var(--secondary-bg, rgba(128, 128, 128, 0.12));
+  background: var(--bs-secondary-bg, rgba(128, 128, 128, 0.12));
   display: flex;
   align-items: center;
   justify-content: center;
 }
 
-.scene-versions-empty__illustration::after {
-  width: 28px;
-  height: 28px;
-}
-
 .scene-versions-empty__title {
   font-weight: 600;
-  font-size: 1rem;
-  margin-bottom: 0.25rem;
-  color: var(--body-color, inherit);
+  font-size: 16px;
+  margin-bottom: 4px;
+  color: var(--bs-body-color, inherit);
 }
 
 .scene-versions-empty p {
   max-width: 520px;
   margin: 0;
-  font-size: 0.875rem;
+  font-size: 14px;
   line-height: 1.4;
 }
 
@@ -237,9 +274,10 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 0.75rem;
-  padding: 2.5rem 1rem;
-  color: var(--text-muted, rgba(128, 128, 128, 0.9));
+  gap: 12px;
+  padding: 40px 16px;
+  font-size: 14px;
+  color: var(--bs-secondary-color, rgba(128, 128, 128, 0.9));
 }
 
 /* Alert */
@@ -249,55 +287,55 @@
 
 /* Suggestions from same folder */
 .scene-versions-suggestions {
-  margin-bottom: 1.5rem;
-  padding: 0.75rem 1rem;
-  border: 1px solid var(--border-color, rgba(128, 128, 128, 0.3));
-  border-radius: 0.5rem;
-  background: var(--card-bg, transparent);
+  margin-bottom: 24px;
+  padding: 12px 16px;
+  border: 1px solid var(--bs-border-color, rgba(128, 128, 128, 0.3));
+  border-radius: 8px;
+  background: var(--bs-tertiary-bg, transparent);
 }
 
 .scene-versions-suggestions__header {
   font-weight: 600;
-  font-size: 0.85rem;
-  margin-bottom: 0.65rem;
-  color: var(--text-muted, rgba(128, 128, 128, 0.85));
+  font-size: 13px;
+  margin-bottom: 10px;
+  color: var(--bs-secondary-color, rgba(128, 128, 128, 0.85));
   text-transform: uppercase;
   letter-spacing: 0.04em;
 }
 
 /* Candidate count next to the header title ("12 candidates, closest first") */
 .scene-versions-suggestions__count {
-  margin-left: 0.5rem;
+  margin-left: 8px;
   font-weight: 400;
   text-transform: none;
   letter-spacing: 0;
-  opacity: 0.75;
+  opacity: 0.85;
 }
 
 .scene-versions-suggestion {
   display: flex;
   align-items: center;
-  gap: 0.6rem;
-  padding: 0.4rem 0;
+  gap: 10px;
+  padding: 6px 0;
 }
 
 /* Separator between rows, not on the last one. Done with a sibling
    selector so the paging footer below does not leave a dangling
    bottom border behind. */
 .scene-versions-suggestion + .scene-versions-suggestion {
-  border-top: 1px solid var(--border-color, rgba(128, 128, 128, 0.12));
+  border-top: 1px solid var(--bs-border-color, rgba(128, 128, 128, 0.12));
 }
 
 /* "Show more" / "Load more from this folder" */
 .scene-versions-suggestions__footer {
   display: flex;
   justify-content: center;
-  padding-top: 0.6rem;
-  border-top: 1px solid var(--border-color, rgba(128, 128, 128, 0.12));
+  padding-top: 10px;
+  border-top: 1px solid var(--bs-border-color, rgba(128, 128, 128, 0.12));
 }
 
 .scene-versions-suggestions__more {
-  font-size: 0.75rem;
+  font-size: 12px;
   line-height: 1.2;
   white-space: nowrap;
 }
@@ -306,42 +344,42 @@
   width: 48px;
   aspect-ratio: 16 / 9;
   object-fit: cover;
-  border-radius: 0.3rem;
+  border-radius: 5px;
   flex-shrink: 0;
-  background: var(--secondary-bg, rgba(128, 128, 128, 0.15));
-  border: 1px solid var(--border-color, rgba(128, 128, 128, 0.2));
+  background: var(--bs-secondary-bg, rgba(128, 128, 128, 0.15));
+  border: 1px solid var(--bs-border-color, rgba(128, 128, 128, 0.2));
 }
 
 .scene-versions-suggestion__thumb--placeholder {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: var(--secondary-bg, rgba(128, 128, 128, 0.15));
+  background: var(--bs-secondary-bg, rgba(128, 128, 128, 0.15));
 }
 
 .scene-versions-suggestion__title {
   flex: 1;
   min-width: 0;
-  font-size: 0.85rem;
+  font-size: 14px;
   font-weight: 500;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: var(--body-color, inherit);
+  color: var(--bs-body-color, inherit);
 }
 
 .scene-versions-suggestion__add {
   flex-shrink: 0;
-  font-size: 0.75rem;
+  font-size: 12px;
   line-height: 1.2;
   white-space: nowrap;
 }
 
 .scene-versions-suggestions-loading {
-  font-size: 0.8rem;
-  color: var(--text-muted, rgba(128, 128, 128, 0.7));
-  margin-bottom: 1.5rem;
-  padding: 0.5rem 0;
+  font-size: 13px;
+  color: var(--bs-secondary-color, rgba(128, 128, 128, 0.7));
+  margin-bottom: 24px;
+  padding: 8px 0;
 }
 
 /* Settings > Plugins > Scene Versions.
@@ -353,16 +391,37 @@
 }
 
 .scene-versions-settings__text {
-  margin: 0 0 0.6rem;
-  font-size: 0.8rem;
+  margin: 0 0 10px;
+  font-size: 13px;
   line-height: 1.5;
-  color: var(--text-muted, rgba(128, 128, 128, 0.9));
+  color: var(--bs-secondary-color, rgba(128, 128, 128, 0.9));
 }
 
 .scene-versions-settings__status {
-  margin-bottom: 0.6rem;
-  font-size: 0.8rem;
-  color: var(--text-muted, rgba(128, 128, 128, 0.9));
+  margin-bottom: 10px;
+  font-size: 13px;
+  color: var(--bs-secondary-color, rgba(128, 128, 128, 0.9));
+}
+
+/* Hover: a real pointer only — a touch screen keeps :hover stuck on the last
+   card that was tapped. */
+@media (hover: hover) and (pointer: fine) {
+  .scene-versions-card:hover {
+    background: var(--bs-secondary-bg, rgba(128, 128, 128, 0.08));
+    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.08);
+    border-color: var(--bs-border-color, rgba(128, 128, 128, 0.5));
+  }
+}
+
+/* Touch: the Remove and Add buttons grow to a 32px target. */
+@media (pointer: coarse) {
+  .scene-versions-remove,
+  .scene-versions-suggestion__add,
+  .scene-versions-suggestions__more {
+    min-height: 32px;
+    padding-top: 6px;
+    padding-bottom: 6px;
+  }
 }
 
 /* Responsive: smaller thumbnails on narrow panes */
@@ -372,17 +431,17 @@
   }
 
   .scene-versions-card__body {
-    gap: 0.5rem;
-    padding: 0.5rem;
+    gap: 8px;
+    padding: 8px;
   }
 
   .scene-versions-card__actions {
-    padding: 0.5rem;
+    padding: 8px;
   }
 
   .scene-versions-remove {
-    font-size: 0.75rem;
-    padding: 0.25rem 0.5rem;
+    font-size: 12px;
+    padding: 4px 8px;
   }
 
   .scene-versions-actions {
@@ -392,12 +451,12 @@
   .scene-versions-dirty-badge {
     width: 100%;
     margin-right: 0;
-    margin-bottom: 0.25rem;
+    margin-bottom: 4px;
   }
 
   .scene-versions-suggestion {
     flex-wrap: wrap;
-    gap: 0.4rem;
+    gap: 6px;
   }
 
   .scene-versions-suggestion__add {
@@ -412,7 +471,7 @@
   left: 6px;
   bottom: 6px;
   z-index: 3;
-  font-size: 10px;
+  font-size: 12px;
   letter-spacing: 0.02em;
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
 }
@@ -426,7 +485,7 @@
 .scene-versions-compare__table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 0.86em;
+  font-size: 13px;
 }
 
 .scene-versions-compare__table th,

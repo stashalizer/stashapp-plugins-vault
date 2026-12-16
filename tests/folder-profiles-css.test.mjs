@@ -117,3 +117,95 @@ test("every shipped signal/ink pair clears 4.5:1, and so does the stock fallback
   const stock = contrast("#ffffff", "#137cbd");
   assert.ok(stock >= 4.5, "white on #137cbd is " + stock.toFixed(2) + ":1");
 });
+
+// --- FP-5: focus, the light-host fallbacks and the paused rule ------------
+
+test("a field draws a focus ring instead of taking the outline away", () => {
+  // The rule this replaces was `.fp-input:focus { outline: none; box-shadow:
+  // 0 0 0 2px rgba(19, 124, 189, 0.25) }`: a hard-coded 25 % blue halo on the
+  // one control a keyboard user is looking at, and no outline at all if the
+  // halo did not read on the surface behind it.
+  assert.doesNotMatch(CSS, /outline:\s*none/, "no rule removes the focus outline");
+  assert.doesNotMatch(
+    CSS,
+    /box-shadow:\s*0 0 0 2px rgba\(19,\s*124,\s*189,\s*0\.25\)/,
+    "the hard-coded 25 % blue halo is gone"
+  );
+  assert.doesNotMatch(
+    ruleBody(CSS, ".fp-input:focus"),
+    /box-shadow/,
+    "and no glow replaces it on the field: the ring and the border are the whole indicator"
+  );
+
+  const ring = ruleBody(CSS, ".fp-input:focus-visible");
+  assert.match(
+    ring,
+    /outline:\s*2px solid var\(--fp-accent\);/,
+    "a 2 px ring in the accent token — the shape Carbon Arc draws for its own controls"
+  );
+  assert.doesNotMatch(ring, /box-shadow/, "and no glow, so nothing is painted over the theme's own ring");
+
+  // The accent is the host primary, which Carbon Arc repoints at its signal,
+  // so the ring follows arc/patina/dusk/custom instead of staying blue.
+  assert.match(ruleBody(CSS, ".fp-page"), /--fp-accent:\s*var\(--bs-primary,\s*#137cbd\);/);
+  assert.match(TOKENS, /--bs-primary:\s*var\(--ca-arc\);/, "Carbon Arc hands the ring its signal");
+
+  // A plain :focus still marks the field being typed in, without a ring of its own.
+  assert.match(ruleBody(CSS, ".fp-input:focus"), /border-color:\s*var\(--fp-accent\);/);
+  assert.doesNotMatch(ruleBody(CSS, ".fp-input:focus"), /outline/);
+
+  // Buttons get the same ring, so a tab through the page never loses the caret.
+  assert.match(ruleBody(CSS, ".fp-btn:focus-visible"), /outline:\s*2px solid var\(--fp-accent\);/);
+});
+
+test("the hairline and the raised wash survive a light host, and Carbon Arc keeps its own", () => {
+  const page = ruleBody(CSS, ".fp-page");
+
+  // 12 % white is invisible on a light host, and the hairline is the only
+  // thing that separates a rule card, its fields and the page.
+  assert.doesNotMatch(page, /rgba\(255,\s*255,\s*255/, "no white-alpha hairline or wash is left");
+  assert.match(
+    page,
+    /--fp-line:\s*var\(--bs-border-color,\s*rgba\(128,\s*128,\s*128,\s*0\.32\)\);/,
+    "a mid-grey hairline is the fallback: it reads on a dark canvas and on a light one"
+  );
+  assert.match(
+    page,
+    /--fp-raised:\s*var\(--bs-card-bg,\s*rgba\(128,\s*128,\s*128,\s*0\.08\)\);/,
+    "the raised wash follows the host's card surface first"
+  );
+
+  // Under Carbon Arc both resolve to the theme's own values rather than to the
+  // grey: --ca-line is #2a2e31 (the 12 % wash over #101213 was #2a2c2d) and
+  // --ca-card is #1b1e20 (the 4 % wash was ~#18191a).
+  assert.match(TOKENS, /--bs-border-color:\s*var\(--ca-line\);/, "Carbon Arc points --bs-border-color at its hairline");
+  assert.match(TOKENS, /--bs-card-bg:\s*var\(--ca-card\);/, "and --bs-card-bg at its card surface");
+});
+
+test("a paused rule is marked without fading the text that explains it", () => {
+  // The regression: `.fp-rule--off { opacity: 0.55 }` took the name, the labels
+  // and the hints with it. The muted ink at 55 % over the panel is 2.8:1.
+  const off = ruleBody(CSS, ".fp-rule--off");
+  assert.doesNotMatch(off, /opacity/, "the card does not wash its own text out");
+
+  // What marks it instead: no fill, a dashed rim, fields in the muted ink, and
+  // the name at full ink because it is how the rule is recognised in the list.
+  assert.match(off, /background:\s*transparent;/);
+  assert.match(off, /border-style:\s*dashed;/);
+  assert.match(ruleBody(CSS, ".fp-rule--off .fp-input"), /color:\s*var\(--fp-muted\);/);
+  assert.match(ruleBody(CSS, ".fp-rule--off .fp-rule__name"), /color:\s*var\(--fp-text\);/);
+
+  // AA on both hosts the tokens are written for: the muted ink over the stock
+  // surface, and over Carbon Arc's canvas (the paused card is transparent) and
+  // card surface.
+  const muted = contrast("#9aa7ae", "#202b33");
+  const caCanvas = contrast("#8c8f90", "#101213");
+  const caCard = contrast("#8c8f90", "#1b1e20");
+  assert.ok(muted >= 4.5, "stock muted ink on the stock surface is " + muted.toFixed(2) + ":1");
+  assert.ok(caCanvas >= 4.5, "Carbon Arc --ca-tx-3 on --ca-canvas is " + caCanvas.toFixed(2) + ":1");
+  assert.ok(caCard >= 4.5, "Carbon Arc --ca-tx-3 on --ca-card is " + caCard.toFixed(2) + ":1");
+
+  // The wash this replaces, for the record: 55 % of the same ink on the panel.
+  const washed = contrast("#636f77", "#202b33");
+  assert.ok(washed < 4.5, "opacity: .55 on the muted ink was " + washed.toFixed(2) + ":1");
+});

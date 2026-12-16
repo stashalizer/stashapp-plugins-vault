@@ -24,7 +24,8 @@ import assert from "node:assert/strict";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const pluginDir = path.join(here, "..", "plugins", "FolderProfiles");
-const read = (...parts) => readFileSync(path.join(pluginDir, ...parts), "utf8");
+// Normalized so a Windows checkout with CRLF reads the same text (see .gitattributes).
+const read = (...parts) => readFileSync(path.join(pluginDir, ...parts), "utf8").replace(/\r\n?/g, "\n");
 
 const snap = (value) => JSON.parse(JSON.stringify(value));
 
@@ -163,6 +164,12 @@ function loadPlugin(initialConfig, options = {}) {
   };
 
   const listeners = {};
+  // The page moves the caret with `document.getElementById(...).focus()`, so
+  // the stub resolves ids against the tree the last render produced: an id
+  // that is not on the page resolves to null, exactly as in a browser. Every
+  // focus call is recorded with the id it landed on.
+  const dom = { ids: new Set(), focused: [] };
+
   const sandbox = {
     console,
     setTimeout,
@@ -175,6 +182,16 @@ function loadPlugin(initialConfig, options = {}) {
   };
   sandbox.window = sandbox;
   sandbox.globalThis = sandbox;
+  sandbox.document = {
+    getElementById(id) {
+      if (!dom.ids.has(id)) return null;
+      return {
+        focus() {
+          dom.focused.push(id);
+        },
+      };
+    },
+  };
   sandbox.window.addEventListener = (name, fn) => {
     (listeners[name] = listeners[name] || []).push(fn);
   };
@@ -223,6 +240,7 @@ function loadPlugin(initialConfig, options = {}) {
     writes,
     gqlCalls,
     listeners,
+    dom,
   };
 }
 
@@ -264,6 +282,15 @@ function buttonByText(tree, text) {
   )[0];
 }
 
+/** The sentence in the save bar's status region, as plain text. */
+function saveBarText(page) {
+  const region = byClass(page.tree, "fp-savebar__text")[0];
+  assert.ok(region, "the save bar is on the page");
+  const line = findAll(region, (node) => node.type === "p")[0];
+  assert.ok(line, "the status region carries its line");
+  return String(line.props.children);
+}
+
 /** Mount the page and let its config load resolve. */
 async function mount(initialConfig, options) {
   const plugin = loadPlugin(initialConfig, options);
@@ -273,6 +300,13 @@ async function mount(initialConfig, options) {
     plugin.react.beginRender();
     tree = plugin.Page({});
     plugin.react.endRender();
+    // The elements this render put on the page. Refs are attached and effects
+    // run after the commit in React, so the ids are registered here — between
+    // the render and the effects — and an effect that focuses an id is looking
+    // at the tree the user is about to see.
+    plugin.dom.ids = new Set(
+      findAll(tree, (node) => typeof node.props.id === "string").map((node) => node.props.id)
+    );
     plugin.react.runEffects();
   };
 
@@ -316,9 +350,23 @@ test("a rule with no folder cannot be saved", async () => {
   await page.flush();
 
   assert.equal(byClass(page.tree, "fp-savebar").length, 1, "the edit makes the bar appear");
+  // FP-6: a rule that has just been added is a blank form, so the page shows no
+  // error and announces nothing as an alert until it is edited or saved.
+  assert.equal(byClass(page.tree, "fp-error").length, 0, "adding a rule does not answer with an error");
+  assert.equal(findAll(page.tree, (node) => node.props.role === "alert").length, 0, "and nothing is announced");
+  assert.equal(saveBarText(page), "Unsaved changes");
+
+  // Save is the moment the blank rule becomes a rule with a problem.
+  buttonByText(page.tree, "Save").props.onClick();
+  await page.flush();
+
+  assert.equal(page.writes.length, 0, "nothing is written while a rule has no folder");
+  assert.equal(byClass(page.tree, "fp-error").length, 1, "and now it says why");
+  assert.equal(byClass(page.tree, "fp-error")[0].props.role, "alert");
+  assert.match(String(byClass(page.tree, "fp-error")[0].props.children), /Add at least one folder\./);
   const save = buttonByText(page.tree, "Save");
   assert.equal(save.props.disabled, true, "validation blocks a rule with no path");
-  assert.equal(byClass(page.tree, "fp-error").length, 1, "and says why");
+  assert.equal(saveBarText(page), "Fix 1 rule before saving.");
 });
 
 test("filling the folder enables Save, which writes the whole config once", async () => {
@@ -448,4 +496,131 @@ test("a missing csLib leaves the page readable instead of throwing", async () =>
   // rather than rejecting into an unhandled promise.
   const shared = { writes: page.writes.length };
   assert.equal(shared.writes, 0);
+});
+
+// --- FP-6: the blank rule, the caret, the guard and the sentences ----------
+
+/** The rule cards on the page, in the order they are drawn. */
+function ruleCards(page) {
+  return findAll(page.tree, (node) => typeof node.props["data-rule-id"] === "string");
+}
+
+test("the first edit turns a blank rule into one that is validated", async () => {
+  // The other half of FP-6: nothing is said before the edit, and from the
+  // first keystroke the rule is validated like one that was loaded.
+  const page = await mount({ enabled: true, rules: [] });
+
+  buttonByText(page.tree, "Add a folder rule").props.onClick();
+  await page.flush();
+  assert.equal(byClass(page.tree, "fp-error").length, 0, "a blank rule is silent");
+
+  const tags = findAll(page.tree, (node) => /-tags$/.test(String(node.props.id)))[0];
+  tags.props.onChange({ target: { value: "Music" } });
+  await page.flush();
+
+  assert.equal(byClass(page.tree, "fp-error").length, 1, "the edit reveals what is missing");
+  assert.match(String(byClass(page.tree, "fp-error")[0].props.children), /Add at least one folder\./);
+  assert.equal(buttonByText(page.tree, "Save").props.disabled, true, "and Save waits for the folder");
+});
+
+test("Add puts the caret in the new rule's name field, Delete moves it to a neighbour", async () => {
+  const page = await mount({ enabled: true, rules: [] });
+
+  buttonByText(page.tree, "Add a folder rule").props.onClick();
+  await page.flush();
+
+  const first = ruleCards(page)[0].props["data-rule-id"];
+  assert.deepEqual(page.dom.focused, ["fp-" + first + "-name"], "the caret lands in the new rule's name field");
+
+  buttonByText(page.tree, "Add a folder rule").props.onClick();
+  await page.flush();
+  const second = ruleCards(page)[1].props["data-rule-id"];
+  assert.deepEqual(page.dom.focused.slice(-1), ["fp-" + second + "-name"], "and in the next one's");
+
+  // Deleting the first rule leaves the second in its place: the caret goes
+  // there, not to <body>.
+  page.dom.focused.length = 0;
+  buttonByText(ruleCards(page)[0], "Delete").props.onClick();
+  await page.flush();
+  assert.deepEqual(page.dom.focused, ["fp-" + second + "-name"], "the caret follows the rule that slid up");
+
+  // Deleting the last one has nowhere to go but the Add button.
+  page.dom.focused.length = 0;
+  buttonByText(ruleCards(page)[0], "Delete").props.onClick();
+  await page.flush();
+  assert.equal(ruleCards(page).length, 0, "the list is empty");
+  assert.deepEqual(page.dom.focused, ["fp-add-rule"], "and the caret lands on the Add button");
+});
+
+test("an unsaved draft guards the page, and a clean draft does not", async () => {
+  const page = await mount({ enabled: true, rules: [] });
+  assert.equal((page.listeners.beforeunload || []).length, 0, "a clean page raises no guard");
+
+  buttonByText(page.tree, "Add a folder rule").props.onClick();
+  await page.flush();
+  assert.equal((page.listeners.beforeunload || []).length, 1, "an unsaved draft is guarded");
+
+  const event = {
+    prevented: false,
+    returnValue: "anything",
+    preventDefault() {
+      this.prevented = true;
+    },
+  };
+  page.listeners.beforeunload[0](event);
+  assert.equal(event.prevented, true, "the browser is asked to prompt");
+  assert.equal(event.returnValue, "", "Chrome only honours an empty returnValue");
+
+  // Discard returns the draft to the stored one, and the guard goes with it.
+  buttonByText(page.tree, "Discard").props.onClick();
+  await page.flush();
+  assert.equal((page.listeners.beforeunload || []).length, 0, "a clean draft is not guarded again");
+});
+
+test("every rule says what its switch does in text, and the name field is described by it", async () => {
+  const page = await mount({ enabled: true, rules: [] });
+
+  buttonByText(page.tree, "Add a folder rule").props.onClick();
+  await page.flush();
+
+  const card = ruleCards(page)[0];
+  const hint = findAll(
+    card,
+    (node) => node.type === "p" && /Switch off to pause/.test(String(node.props.children))
+  )[0];
+  assert.ok(hint, "the rule's behaviour is a visible sentence, not a tooltip");
+  assert.equal(String(hint.props.className).includes("fp-hint"), true, "drawn as a hint");
+  assert.ok(hint.props.id, "with an id to point at");
+
+  const name = findAll(card, (node) => node.props["aria-label"] === "Rule name")[0];
+  assert.equal(name.props["aria-describedby"], hint.props.id, "the name field is described by it");
+
+  const box = findAll(card, (node) => node.props.type === "checkbox")[0];
+  assert.equal(box.props["aria-describedby"], hint.props.id, "and so is the rule's own switch");
+
+  // The explanation is not a `title` any more: a tooltip needs a hover, which
+  // a touch screen and a keyboard user do not have.
+  for (const label of byClass(card, "fp-switch")) {
+    assert.equal(label.props.title, undefined, "no title-only explanation is left on the rule card");
+  }
+});
+
+test("the behaviour and detection switches describe themselves in text", async () => {
+  const page = await mount({ enabled: true, rules: [] });
+
+  const boxes = findAll(page.tree, (node) => node.type === "input" && node.props.type === "checkbox");
+  assert.equal(boxes.length, 6, "three behaviour switches and three detection switches");
+
+  for (const box of boxes) {
+    const id = box.props["aria-describedby"];
+    assert.ok(id, "every switch points at a sentence: " + String(box.props["aria-label"] || ""));
+    const hint = findAll(page.tree, (node) => node.props.id === id)[0];
+    assert.ok(hint, id + " is a real element on the page");
+    assert.equal(hint.type, "p", "drawn as text, outside the label so it describes rather than names");
+    assert.ok(String(hint.props.children).length > 20, id + " actually says something");
+  }
+
+  for (const label of byClass(page.tree, "fp-switch")) {
+    assert.equal(label.props.title, undefined, "the switches no longer hide their consequence in a title");
+  }
 });

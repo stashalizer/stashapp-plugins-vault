@@ -10,14 +10,14 @@ A collection of Stash plugins — player overlays, page additions, and one theme
 - **[Mosaic Filter](#mosaic-filter)** — movable, resizable blur rectangles (or ellipses) over any region of a scene, as many independent filters at once as you need, with a follow-cursor mode and a reverse mode that blurs everything *except* the filter area.
 - **[Scene Versions](#scene-versions)** — a "Related Scenes" tab on the scene page that links alternate versions of a scene bidirectionally, with a suggest-from-folder helper.
 - **[Scene Rotation](#scene-rotation)** — rotate a sideways scene 90/180/270 degrees and have it stay that way: the angle is saved on the scene and applied to the player, the card preview and the cover, without re-encoding the file or writing anything to disk.
-- **[Audio Support](#audio-support)** — plays audio files (mp3, flac, m4a, ogg, opus, wav) as scenes with a dedicated audio overlay, synced LRC lyrics, a play queue with auto-advance, and a browse page (by work / all / by tag).
+- **[Audio Support](#audio-support)** — plays audio files (mp3, flac, m4a, ogg, opus, wav) as scenes with a dedicated audio overlay, synced LRC lyrics, a play queue with auto-advance, and a browse page (by folder / all / by tag).
 - **[Carbon Arc](#carbon-arc)** — a desktop-first dark theme: graphite surfaces, bone text, one low-chroma signal and monospaced numbers, with three signal colours and two card densities to choose from.
 - **[External Link Groups](#external-link-groups)** — puts the sites you actually use on their own icon buttons on performer, studio and group pages, with each site's favicon fetched and cached, one link opening directly and several opening a menu. A library scan suggests the domains you link to most, so you do not type them in one by one.
 - **[Folder Profiles](#folder-profiles)** — labels everything that lands in a folder from the folder names themselves: a scene saved under `<performer>/<work>/` picks up that performer as the scanner creates it, with nothing to configure. Explicit rules cover the folders that are not named after anything.
 
 ## Requirements (all plugins)
 
-- [Stash](https://github.com/stashapp/stash) (functionally tested against the v0.31.x line; see [Tested environment](#tested-environment) for the v0.32.0 status).
+- [Stash](https://github.com/stashapp/stash) — the compatibility target is the **latest release line** (v0.32.x; the newest tag queried on 2026-12-16 is **v0.32.1**). The review on record is against the **v0.32.0** source; a v0.32.1 source re-check and a live functional pass are still outstanding — see [Tested environment](#tested-environment).
 - [CommunityScriptsUILibrary](https://github.com/stashapp/CommunityScripts/tree/main/plugins/CommunityScriptsUILibrary) (`csLib`) — **install this first.** QuestingAdventurer, MosaicFilter, AudioSupport and Folder Profiles depend on it; their player overlays or settings pages will not load without it. SceneVersions, SceneRotation, Carbon Arc and External Link Groups are standalone and do not require csLib.
 - The full-page settings UIs additionally use Stash's built-in `PluginApi` (React + router), which ships with Stash — nothing extra to install. SceneVersions also uses `PluginApi` for its tab injection.
 - **Carbon Arc never needs csLib**, because its options are declared in the plugin manifest: Stash stores them in the plugin configuration itself, so a choice follows you to any browser. **External Link Groups** is the plugin that behaves the old way — with csLib its domain list lives in Stash's plugin configuration, without it in that browser's `localStorage`. **Folder Profiles cannot behave that way**: its scan hook runs in Stash's Goja runtime, which has no browser storage to read, so the rules have to be in the plugin configuration — and csLib is what lets the settings page write them with the session's credentials.
@@ -25,15 +25,29 @@ A collection of Stash plugins — player overlays, page additions, and one theme
 ## Tested environment
 
 Each plugin is code-reviewed against the repository's architecture notes. The
-November 2026 feature pass has **not** yet completed a live functional pass on
-Stash 0.31.x/0.32.x; use the plugin's issue tracker to report regressions.
+compatibility target is the **latest Stash release line**; the review on record
+is against the **v0.32.0** source (see below). A live functional pass has **not**
+been completed for any Stash release, so no version is claimed here as
+"functionally tested" — treat the state as a source-level review, and report
+regressions in the issue tracker.
 Testing is done primarily on **Windows** (desktop Stash + Chromium-based
 browser). Other environments (macOS, Linux, mobile/touch browsers, other Stash
 versions) are **not yet tested**. If you run into issues, please report them in a
 [GitHub issue](https://github.com/stashalizer/stashapp-plugins-vault/issues) —
 it helps expand the tested matrix.
 
-**Stash v0.32.0 (React 18 UI):** compatibility was re-verified against the v0.32.0 source — every patch target the plugins use (`ScenePlayer`, `ScenePage.Tabs` / `ScenePage.TabContent`, `PluginRoutes`, `SettingsToolsSection`, `MainNavBar.MenuItems`), the `SceneIDSelect` props, the `#VideoJsPlayer` mount id, the `custom_fields` / `cover_image` mutation shapes, and the `VideoFile` field nullability the audio workaround depends on are unchanged. A live v0.32.0 install has **not** been through the full functional pass yet, so v0.31.x remains the functionally tested baseline.
+**Stash v0.32.x (React 18 UI):** the newest release tag queried on 2026-12-16 is
+**v0.32.1**. The compatibility check on record was made against the **v0.32.0**
+source — every patch target the plugins use (`ScenePlayer`, `ScenePage.Tabs` /
+`ScenePage.TabContent`, `PluginRoutes`, `SettingsToolsSection`,
+`MainNavBar.MenuItems`), the `SceneIDSelect` props, the `#VideoJsPlayer` mount
+id, the `custom_fields` / `cover_image` mutation shapes, and the `VideoFile`
+field nullability the audio workaround depends on were unchanged at that tag.
+Two things are still outstanding: a source re-check against **v0.32.1** (moving
+to a new release is a re-verification pass, not a version-string edit), and a
+live functional pass on a real v0.32.x install. Until both are done, v0.32.0 is
+the last version this repository has been reviewed against — which is not the
+same as "verified working".
 
 ## Install
 
@@ -47,7 +61,7 @@ Add this repository as a plugin source in Stash:
 3. Install **Questing Adventurer**, **Mosaic Filter**, **Scene Versions**, **Scene Rotation**, **Audio Support**, **External Link Groups**, **Folder Profiles** and/or **Carbon Arc** from the list.
 4. Make sure **CommunityScriptsUILibrary** is installed and enabled — the overlays depend on it (Audio Support's overlay and settings page both require it).
 
-QuestingAdventurer, MosaicFilter, and AudioSupport each appear in two places: a **player overlay** on every scene page, and a **settings/browse page** under **Settings → Tools → Scene Tools** (AudioSupport also adds a top-nav **Audio** entry). SceneVersions instead adds a **tab** to the scene page (no overlay, no settings page). SceneRotation adds a small control cluster in the player's top-right corner and rotates scene media wherever it appears — player, card preview, cover (no settings page). Carbon Arc adds no surface of its own: it restyles every existing one and declares its three options in the manifest, so they appear as tiles under **Settings → Plugins → Carbon Arc**. External Link Groups and Folder Profiles add a **settings page** under **Settings → Tools → Plugin tools** (`/plugins/externalurlgroups`, `/plugins/folderprofiles`); Folder Profiles also runs in the background on every scan, and both of its library-wide runs appear under **Settings → Tasks**.
+QuestingAdventurer, MosaicFilter, and AudioSupport each appear in two places: a **player overlay** on every scene page, and a **settings/browse page** linked from the **Plugin tools** group of **Settings → Tools** (AudioSupport also adds a top-nav **Audio** entry). SceneVersions instead adds a **tab** to the scene page (no overlay, no settings page). SceneRotation puts its control cluster in the scene page's **Filters** tab by default and rotates scene media wherever it appears — player, card preview, cover; **Settings → Tools** has a **Scene Rotation** row that moves those controls onto the player or switches them off. Carbon Arc adds no surface of its own: it restyles every existing one and declares its three options in the manifest, so they appear as tiles under **Settings → Plugins → Carbon Arc**. External Link Groups and Folder Profiles add a **settings page** under **Settings → Tools → Plugin tools** (`/plugins/externalurlgroups`, `/plugins/folderprofiles`); Folder Profiles also runs in the background on every scan, and both of its library-wide runs appear under **Settings → Tasks**.
 
 ---
 
@@ -63,11 +77,13 @@ Turns scene playback into a quest. While a scene plays, the viewer is a "questin
 
 ### How to use it
 
-**1. Set up your library** on the settings page at **Settings → Tools → Scene Tools → Questing Adventurer** (or `/plugins/questingadventurer`):
+**1. Set up your library** on the settings page at **Settings → Tools → Plugin tools → Questing Adventurer** (or `/plugins/questingadventurer`):
 
-- **Move Library** — add the moves you want to be able to perform. Double-click any move to rename it; delete with the trash button (detaching it from any triggers that use it, with a confirm prompt).
+- **Move Library** — add the moves you want to be able to perform. Double-click any move to rename it; delete with the × button (it leaves the library and is detached from every trigger that used it, after a confirm prompt). On a trigger, the × beside an attached move is **Detach from &lt;trigger&gt;** — it takes that move off that trigger only; the move stays in the library.
 - **Triggers** — add named triggers and attach moves to each. A trigger with no attached moves is `active: false` by design — it won't show on the overlay until it has moves. Reorder triggers with ▲/▼, rename by double-clicking, and use "Add Move" on a trigger to create a move *and* attach it in one step.
 - **Tag Bindings** — pick a scene tag, then the trigger and (optionally) the move it should apply. Any scene carrying that tag activates the trigger and attaches the move as playback starts; a scene whose tags match no binding is left alone. Several bound tags on one scene all fire, and two tags naming the same trigger/move pair still fire once. A row that points at a deleted trigger is flagged in the table and skipped at playback instead of erroring.
+
+Saves happen as you edit, and the page says so: a line under the title shows **Saving…** and then **Saved at &lt;time&gt;**. A refused write becomes an error with a **Retry save** button (your draft is kept), and a page with unsaved changes warns before you leave. Each save re-reads the stored configuration first and replaces only the lists you edited, so working here does not undo what the player overlay saved in the meantime.
 
 **2. Play a scene.** The overlay appears as a collapsible panel pinned to the top-right of the player. The collapsed chip shows `🗺️ Triggers (N)` where N is the number of active triggers.
 
@@ -86,7 +102,7 @@ Turns scene playback into a quest. While a scene plays, the viewer is a "questin
 
 ### Known limitations
 
-- The overlay and the settings page keep separate save locks and don't coordinate. If you edit the settings page while the overlay is open, the overlay won't reflect the changes until you navigate away and back (or reload). Avoid editing both at the same instant.
+- The overlay does not live-reflect settings changes while it is open — navigate away and back (or reload) to pick them up. The settings page is the careful side: each save re-reads the stored config and rewrites only the lists you changed, so saving there does not revert what the overlay saved meanwhile.
 - A brief flash can occur between React unmounting the player area and the overlay re-injecting on SPA navigation — this is expected and resolves instantly.
 
 ---
@@ -140,7 +156,7 @@ Everything below the list applies to the selected filter:
 - Drag the bottom-right grip to resize. The grip and the region's outline only appear while you hover the region, while you drag it, or while the settings panel is open — the filter itself reads as a blur, not as a selection box. While the panel is open every filter shows its outline and the selected one is outlined in blue.
 - Position/size are saved when you release the pointer — not on every pixel of movement.
 
-**On the settings page** at **Settings → Tools → Scene Tools → Mosaic Filter** (or `/plugins/mosaicfilter`):
+**On the settings page** at **Settings → Tools → Plugin tools → Mosaic Filter** (or `/plugins/mosaicfilter`):
 
 - **Filters** — the list of filters in the layer being edited. Pick one with its radio button, rename it in place, add one (**+ Add filter**) or delete one. Renaming is only available here; the player panel shows the name you set.
 - **Filter style** — blur amount, fill mode, shape (Rectangle / Ellipse), mode (Normal / Reverse), solid colour and pixel size — for the selected filter.
@@ -170,7 +186,7 @@ Think of it as a **lightweight alternative to Stash's built-in Groups**. Stash's
 
 - **Bidirectional auto-sync.** Link once and both scenes show each other — no need to edit both sides.
 - **Suggest-from-folder.** Scenes sharing the same file folder surface as quick-add candidates — ranked by how close their filename is to the one you are viewing, and revealed six at a time with **Show more**, so a folder holding hundreds of scenes cannot bury the tab.
-- **Cleanup protection.** New links apply the known ignore tags used by Smart Resolve and additionalFilesDeleter, so duplicate cleaners can skip versioned scenes. Protection is per-tool; other cleaners need their own ignore tags.
+- **Cleanup protection.** New links apply the known ignore tags used by Smart Resolve and additionalFilesDeleter, so duplicate cleaners can skip versioned scenes. If the tags do not exist yet the save creates them and says so once ("Created protection tag: …"); a failed creation is reported too, and the link itself is still saved. Protection is per-tool; other cleaners need their own ignore tags.
 - **Visible outside the tab.** A scene-card version badge makes versioned scenes recognizable in any grid, and an optional saved filter (`Scene Versions: has alternate cut`) lists them in one place — create it under **Settings → Plugins → Scene Versions**.
 - **Comparison and pHash.** Compare duration, resolution, codec, bitrate and date side by side; pHash suggests possible same-shoot scenes without auto-linking.
 - **No extra dependency.** Works without CommunityScriptsUILibrary — no csLib required.
@@ -195,7 +211,7 @@ Open any scene and click the **Related Scenes** tab (after the Details tab):
 - Cleanup protection is per-tool. The plugin applies the known Smart Resolve and additionalFilesDeleter tags, but other cleaners use different names; configure their own ignore tag. Protection is not a backup.
 - pHash suggestions depend on a generated video pHash and are suggestions only; they never create links automatically.
 - Concurrent multi-user edits to the same scene's related list could race (acceptable for typical single-user Stash).
-- No batch query — N related scenes trigger N parallel `FindSceneDocument` calls. Fine for small N.
+- Related scenes are fetched in batches (`findScenes(ids:)`, 100 ids per request) rather than one query per scene; a related scene the server no longer returns is skipped silently.
 
 ---
 
@@ -208,7 +224,7 @@ The rotation is a CSS transform applied to everything that shows the scene, not 
 ### Features
 
 - **Out of the way by default.** Rotating a scene is a rare operation, so the controls are not an overlay: they live in the **Filters** tab of the scene page, as a small "Rotation" row right under Stash's own rotate/scale buttons. They are on screen only while that tab is open, and the picture is never covered.
-- **Or floating, if you prefer.** `SceneRotation.placement("overlay")` moves the same cluster onto the player instead — draggable by its grip (`⠿`), position remembered as a fraction of the player box so it survives navigation, resizing and fullscreen. `placement("filters")` moves it back, `placement("off")` removes it entirely (the console API keeps working).
+- **Or floating, if you prefer.** Open **Settings → Tools → Scene Rotation** and pick *On-player overlay* — the same switch as `SceneRotation.placement("overlay")` — to move the cluster onto the player. It is draggable by its grip (`⠿`) and starts in the **bottom-left corner, above Stash's control bar** (top-right is where QuestingAdventurer's panel sits by default); its position is remembered as a fraction of the player box, so it survives navigation, resizing and fullscreen. *Filters tab* moves it back, *Off* removes it entirely (the console API keeps working).
 - **Per-scene memory.** Three buttons — rotate left, rotate right, clear — with the current angle on a badge. The picture follows every click; the write waits until you stop clicking (half a second), so reaching 180° by two clicks is one save, and 0 → 180 → 0 saves nothing at all.
 - **The whole UI follows, not just the player.** The card preview clip and the cover artwork are rotated by the same angle, so the scene wall, the card grid and the detail header point the same way as playback instead of showing the same frame sideways.
 - **Zero writes.** Nothing but the integer in `custom_fields` is stored. The media file is never re-encoded, no copy appears in the library, and no Stash artifact is regenerated — the covers you see are the untouched originals, rotated in the browser.
@@ -216,14 +232,15 @@ The rotation is a CSS transform applied to everything that shows the scene, not 
 - **Composes with the built-in Filters tab instead of fighting it.** The rotation is applied with the individual `rotate` / `scale` properties, never with `transform` — which is what the Filters panel owns on that same element. Its Transforms sliders keep working, and its values stack on top of the stored angle (a +30° nudge on a 90° scene gives 120°). A watcher puts our properties back in the same frame the panel wipes the inline style, so neither effect flickers.
 - **Unsticks the Filters tab when another plugin breaks it.** Stash's panel sends every transform to the first `<canvas>` it finds inside the player, so *any* plugin that leaves an invisible canvas there makes rotate, scale, brightness and contrast all look dead — silently, with no error. This plugin moves such a canvas out of the player, a console warning names it, and the panel goes back to targeting the video. The canvas stays on the page, but the plugin that owns it can no longer use it, so treat this as a stopgap: the real fix is for that plugin to keep its canvas inside a shadow root (`getElementsByTagName` does not cross shadow boundaries) — which is exactly what **Mosaic Filter 0.5.2+** does. `SceneRotation.filtersGuard(false)` turns the check off and hands the canvas back.
 - **One query, then nothing.** Rotated scenes are indexed once per page load, so a grid of cards needs no lookup per card, and a library where nobody uses the plugin costs a single request that comes back empty.
-- **No dependencies.** Does not need CommunityScriptsUILibrary, PluginApi or a settings page.
+- **Keyboard.** With focus inside the cluster: `R` rotates 90° clockwise, `Shift+R` counter-clockwise, `0` clears the rotation. The grip is in the tab order; Enter or Space on it (or a double-click) sends the floating cluster back to its default corner.
+- **No dependencies for the overlay.** It does not need CommunityScriptsUILibrary or PluginApi. Only the **Settings → Tools** row is a PluginApi script, and it skips itself quietly when PluginApi is absent.
 
 ### How to use it
 
 1. Open a scene that plays sideways.
 2. Open the **Filters** tab on the scene page. Under Stash's own rotate/scale buttons there is a **Rotation** row: `⟲` rotates 90° counter-clockwise, `⟳` 90° clockwise, the badge shows the saved angle, `✕` clears it.
 3. The picture rotates instantly; the angle is saved as soon as you stop clicking (about half a second). Reopening the scene — in this browser, another browser, or another device — restores it. The card preview and cover follow automatically.
-4. Prefer it on the player? `SceneRotation.placement("overlay")` — then drag it by the `⠿` grip if it covers something else, and double-click the grip to send it back to the top-right corner. `SceneRotation.placement("filters")` returns it to the tab.
+4. Prefer it on the player? Open **Settings → Tools → Scene Rotation** and choose *On-player overlay* (or call `SceneRotation.placement("overlay")`). Drag it by the `⠿` grip if it covers something else; double-click the grip — or focus it and press Enter — to send it back to its default corner (bottom-left). *Filters tab* returns it to the scene page tab, *Off* hides the controls entirely.
 
 For scripted use there is a small console API:
 
@@ -237,8 +254,8 @@ For scripted use there is a small console API:
 | `SceneRotation.decorate()` | force a redraw pass (after a stylesheet change, say) |
 | `SceneRotation.unstick()` | run the Filters-panel canvas check now; returns how many it moved |
 | `SceneRotation.filtersGuard(on)` | turn that check off (or back on) |
-| `SceneRotation.resetBar()` | put the floating cluster back in the top-right corner |
-| `SceneRotation.placement(mode)` | `"filters"` (default) / `"overlay"` / `"off"`; returns the current mode |
+| `SceneRotation.resetBar()` | put the floating cluster back in its default corner (bottom-left, above the control bar) |
+| `SceneRotation.placement(mode)` | `"filters"` (default) / `"overlay"` / `"off"`, the same setting as the **Settings → Tools → Scene Rotation** row; returns the current mode |
 | `SceneRotation.reload()` | reload the index of rotated scenes |
 | `SceneRotation.resetAll()` | clear every stored angle (see below) |
 | `SceneRotation.bakeCover()` | opt-in, **writes**: burn the angle into the cover image |
@@ -285,22 +302,22 @@ Plays audio files (mp3, flac, m4a, ogg, opus, wav) inside Stash. Because Stash h
 - **Synced LRC lyrics.** Upload or paste `.lrc` text in the overlay; lyrics scroll in sync with playback, highlight the current line, auto-scroll, and click any line to seek. Lyrics are stored per-scene. Offset calibration, bilingual lines and line-level karaoke highlight are included.
 - **Cross-page dock.** Playback continues after SPA navigation in a bottom-right dock; the dock has play/pause, prev/next and close controls. Resume time and play duration are written back to Stash with `sceneSaveActivity`, and play starts are recorded with `sceneAddPlay`.
 - **Long-form controls.** Scene markers become chapters; add a sleep timer (5/15/30/60 minutes) and per-scene bookmarks.
-- **Play queue + auto-advance.** Build a queue from any browse view ("Play Work", "Play All", or a single track). The overlay auto-advances to the next track when the current one ends. Repeat modes: off / all / one. Prev/next buttons + queue indicator in the transport bar. Keyboard shortcuts: `n` (next), `p` (prev), `r` (repeat).
-- **Browse page.** Three views under the Browse tab: **By Work** (groups audio by parent directory, natural-sorted chapters, "Play Work" queues the whole work), **All Audio** (flat grid with search/sort, "Play All" queues the filtered list), **By Tag** (tag cards → scene grid, "Play All" queues the tag's scenes).
+- **Play queue + auto-advance.** Build a queue from any browse view ("Play Folder", "Play All", or a single track). The overlay auto-advances to the next track when the current one ends. Repeat modes: off / all / one. Prev/next buttons + queue indicator in the transport bar. Keyboard shortcuts: `n` (next), `p` (prev), `r` (repeat).
+- **Browse page.** Three views under the Browse tab: **By Folder** (groups audio by parent directory, natural-sorted chapters, "Play Folder" queues the whole folder), **All Audio** (flat grid with search/sort, "Play All" queues the filtered list), **By Tag** (tag cards → scene grid, "Play All" queues the tag's scenes).
 - **Cover art.** Extract embedded cover art from MP3/ID3v2, FLAC, and M4A files, or generate default gradient covers via canvas. Stored as scene cover blobs.
 - **Generate without audio errors.** The **Generate** tab queues Stash's generate options (previews, sprites, phashes, markers, covers) for every scene *except* audio-tagged ones, so audio-only scenes never reach the ffmpeg subtasks that fail on them. Transcodes are never queued — Stash would write a blank video for audio.
 - **Top-nav entry.** An "Audio" link in the main navigation bar (toggleable on the Setup tab).
 
 ### How to use it
 
-**1. Enable audio ingestion** on the settings page at **Settings → Tools → Scene Tools → Audio Support** (or click the **Audio** entry in the top nav):
+**1. Enable audio ingestion** on the settings page at **Settings → Tools → Plugin tools → Audio Support** (or click the **Audio** entry in the top nav):
 
 - The **Setup** tab shows which audio extensions are missing from Stash's `VideoExtensions` config. Click to add them (mp3, flac, m4a, ogg, opus, wav). Then run a scan so Stash ingests your audio files as scenes.
 - Run the **Tag all audio scenes** task once (Settings → Plugins → Audio Support → Tasks) to tag already-ingested audio scenes.
 
 **2. Browse your audio library** on the **Browse** tab:
 
-- **By Work** — audio grouped by parent directory (e.g. an audiobook or album). Click a work card to see its chapters in natural order. **Play Work** queues all chapters and starts playing the first.
+- **By Folder** — audio grouped by parent directory (e.g. an audiobook or album). Click a folder card to see its chapters in natural order. **Play Folder** queues all chapters and starts playing the first.
 - **All Audio** — every audio scene in a flat grid. Search and sort, then **Play All** to queue the filtered list.
 - **By Tag** — tags on your audio scenes as cards. Click a tag to see its scenes, then **Play All** or play a single track.
 
@@ -398,7 +415,7 @@ Stash already collects every profile URL a performer or studio has. What it does
 ### How to use it
 
 1. Install **External Link Groups** from the source list and enable it.
-2. Open **Settings → Tools → External Link Groups** (or `/plugins/externalurlgroups`).
+2. Open **Settings → Tools → Plugin tools → External Link Groups** (or `/plugins/externalurlgroups`).
 3. Press **Scan library** under **Suggested from your library**: it lists the domains your links point at, most used first. The top five start ticked — untick anything you do not want, tick others, then **Add selected**. The domains land in the list above with the same defaults as a hand-typed one, and you can still edit, disable or reorder each of them. The list stays until you press **Rescan library**.
 4. Or add a domain by hand — `onlyfans.com` or a pasted profile URL both work, it is reduced to the host. Choose **Enabled** and, if you want it promoted, **Separate button**. To merge sites that are the same account, put both in one field separated by a semicolon (`x.com; twitter.com`) — the first one supplies the icon.
 5. **Save changes**, then open any performer, studio or group page. The configured sites appear as their own icons next to the favourite star, before Stash's own buttons.
@@ -410,7 +427,7 @@ Stash already collects every profile URL a performer or studio has. What it does
 - **One row, one icon.** A row that lists several domains shows the **first** domain's icon; put the site you want to see first in the field. A domain can only live in one row — if you add it to a second row, saving reports the clash instead of silently taking it away from the first.
 - **The scan counts links, not entities.** The same profile URL stored on a performer and on the studio that owns it is one link, and only performers, studios and groups are read — scene URLs are not. It also stops after 25 pages per entity type; the panel says so when that happens instead of presenting a partial count as the whole library.
 - **Suggestions never overwrite.** Only domains that are not in the list at all are offered, so a domain you disabled stays disabled. Accepting a suggestion changes the draft, not the saved config — nothing is persisted until **Save changes**.
-- **Icons come from the network.** First load of a new domain makes one request per candidate (up to three, 4 s each) before falling back to the letter tile. Offline, or behind a block on the icon services, only the site's own `/favicon.ico` can succeed. Both icon services answer "I do not know this site" with a 404 that still contains a picture, so DuckDuckGo's placeholder is recognised by its size and skipped — the real logo usually comes from the next source. If every source fails, the button shows the site's initial instead of a made-up icon.
+- **Icons come from the network.** First load of a new domain tries up to three candidates — the site's own `/favicon.ico` (2 s budget), then DuckDuckGo and Google (2.5 s each) — before falling back to the letter tile; at most three domains are probed at once. Offline, or behind a block on the icon services, only the site's own `/favicon.ico` can succeed. Both icon services answer "I do not know this site" with a 404 that still contains a picture, so DuckDuckGo's placeholder is recognised by its size and skipped — the real logo usually comes from the next source. If every source fails, the button shows the site's initial instead of a made-up icon.
 - **Not a StashDB feature.** The plugin reads the URLs already on the entity; it does not fetch new ones, and it does not touch the URLs shown in the edit form.
 - **Conflicts with External Links Enhanced.** Both replace the same component and that plugin does not chain, so enable one of the two, not both.
 - **Partly verified live.** The scan, the suggestion list and the accept-a-batch flow were exercised against a running Stash v0.32.0 on 2026-11-28; the model and the patch are covered by `node:test` (including a stub render). Icon loading and button placement on the detail pages have not been through the November 2026 live pass (see [Tested environment](#tested-environment)).

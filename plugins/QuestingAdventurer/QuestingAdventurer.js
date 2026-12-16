@@ -128,6 +128,16 @@
   let logSaving = false;
   let logPending = false;
   let logSaveTimer = null;
+  // The quest log's change counter and the counter of the last write that
+  // landed. Every mutation bumps the first; the debounced flush compares the
+  // two and does nothing when they match. Comparing two integers is what lets
+  // the flush skip a write without serializing the whole log to find out.
+  let logRevision = 0;
+  let logSavedRevision = 0;
+
+  function markLogDirty() {
+    logRevision += 1;
+  }
   let sessionStateCache = null;
   let statsCache = null;
   let hardwareConfig = { enabled: false, url: "ws://localhost:12345", intensity: 0.4, durationMs: 1000 };
@@ -344,6 +354,10 @@
       console.error("QuestingAdventurer: failed to load quest log:", err);
       questLog = { schema: LOG_SCHEMA, sessions: [] };
     }
+    // What was just read IS the server's copy: nothing is owed until a session
+    // records something (a visit with no triggers must not re-PUT the log).
+    markLogDirty();
+    logSavedRevision = logRevision;
     sessionStateCache = null;
     statsCache = null;
   }
@@ -362,6 +376,7 @@
       events: [],
     };
     questLog.sessions.push(session);
+    markLogDirty();
     currentSession = session;
     openRuns = {};
     sessionStateCache = null;
@@ -465,15 +480,18 @@
     if (questLog.sessions.length > MAX_SESSIONS) {
       questLog.sessions = questLog.sessions.slice(-MAX_SESSIONS);
     }
-    for (const session of questLog.sessions) {
-      trimSessionEvents(session);
-    }
+    // Only the current session can be over the event cap: a session is trimmed
+    // while it is current and never grows again once it ends. This runs on
+    // every recorded event, so it is one check instead of 200 (and a legacy
+    // session that was already over the cap was trimmed at load).
+    if (currentSession) trimSessionEvents(currentSession);
   }
 
   function recordEvent(type, data) {
     const session = ensureSession();
     const event = Object.assign({ at: Date.now(), type: type, source: "manual" }, data || {});
     session.events.push(event);
+    markLogDirty();
     trimQuestLog();
     sessionStateCache = null;
     statsCache = null;
@@ -529,60 +547,200 @@
     render();
   }
 
+  // ---- hardware bridge (Intiface / Buttplug) -----------------------------
+  //
+  // One connection, reused. A completion used to open a fresh WebSocket and
+  // run the whole handshake and device scan again, and the two timers it armed
+  // (the 5 s watchdog and the release timer) were never cleared on the success
+  // path — so two quick completions meant two sockets, two scans and two
+  // timers left running behind them. Now:
+  //
+  //   - one socket is kept between commands; a completion on an open socket
+  //     with a known device sends the vibration straight away;
+  //   - every timer goes through the single `hwTimers` pair, so a completion, a
+  //     failure, a disabled bridge or a page hide leaves none;
+  //   - a failed connect or a silent handshake backs off (2 s, doubling to
+  //     30 s) instead of opening a socket per action on a dead Intiface;
+  //   - nothing in here can throw into the completion path: hardware is a side
+  //     effect, and a failure must never block the quest log from recording.
+
+  const HARDWARE_WATCHDOG_MS = 5000;
+  const HARDWARE_BACKOFF_MIN_MS = 2000;
+  const HARDWARE_BACKOFF_MAX_MS = 30000;
+
+  let hwSocket = null; // the one connection, if any
+  let hwDeviceIndex = null; // the device the last scan found
+  let hwWatchdogTimer = 0; // connect/handshake deadline for the command in hand
+  let hwStopTimer = 0; // release timer (StopDeviceCmd) for the running command
+  let hwBackoffMs = 0; // current backoff step; 0 after a success
+  let hwBackoffUntil = 0; // no new connection before this timestamp
+  let hwEpoch = 0; // bumped by teardownHardware(); late socket events are dropped
+
+  function clearHardwareTimers() {
+    if (hwWatchdogTimer) {
+      clearTimeout(hwWatchdogTimer);
+      hwWatchdogTimer = 0;
+    }
+    if (hwStopTimer) {
+      clearTimeout(hwStopTimer);
+      hwStopTimer = 0;
+    }
+  }
+
+  // Drop the connection. Used when the bridge is turned off, the URL changes
+  // and on page hide — a socket must not outlive the overlay that opened it.
+  function teardownHardware() {
+    hwEpoch += 1;
+    clearHardwareTimers();
+    const socket = hwSocket;
+    hwSocket = null;
+    hwDeviceIndex = null;
+    if (socket) {
+      try {
+        socket.close();
+      } catch (err) {
+        /* a socket that is already closing is fine */
+      }
+    }
+  }
+
+  // A failed round trip doubles the wait before the next attempt: a dead
+  // Intiface used to be re-dialled on every single completion.
+  function hardwareBackoff() {
+    hwBackoffMs = hwBackoffMs ? Math.min(hwBackoffMs * 2, HARDWARE_BACKOFF_MAX_MS) : HARDWARE_BACKOFF_MIN_MS;
+    hwBackoffUntil = Date.now() + hwBackoffMs;
+    clearHardwareTimers();
+    hwEpoch += 1;
+    const socket = hwSocket;
+    hwSocket = null;
+    hwDeviceIndex = null;
+    if (socket) {
+      try {
+        socket.close();
+      } catch (err) {
+        /* ignore */
+      }
+    }
+  }
+
+  function hardwareInBackoff() {
+    return Date.now() < hwBackoffUntil;
+  }
+
+  function hardwareReady() {
+    return !!hwSocket && hwSocket.readyState === 1 && hwDeviceIndex !== null;
+  }
+
+  // Send the vibration on an established connection, then stop it when the
+  // configured duration is up. The connection stays open for the next
+  // completion; only the timers are per-command.
+  function hardwareVibrate() {
+    const intensity = Math.max(0, Math.min(1, Number(hardwareConfig.intensity) || 0));
+    const duration = Math.max(100, Number(hardwareConfig.durationMs) || 1000);
+    if (hwStopTimer) {
+      clearTimeout(hwStopTimer);
+      hwStopTimer = 0;
+    }
+    try {
+      hwSocket.send(JSON.stringify({
+        ScalarCmd: {
+          Id: 3,
+          DeviceIndex: hwDeviceIndex,
+          Scalars: [{ Index: 0, Scalar: intensity, ActuatorType: "Vibrate" }],
+        },
+      }));
+    } catch (err) {
+      hardwareBackoff();
+      return;
+    }
+    hwStopTimer = setTimeout(function () {
+      hwStopTimer = 0;
+      if (!hwSocket || hwSocket.readyState !== 1) return;
+      try {
+        hwSocket.send(JSON.stringify({ StopDeviceCmd: { Id: 4, DeviceIndex: hwDeviceIndex } }));
+      } catch (err) {
+        /* the socket went away between the check and the send */
+      }
+    }, duration);
+  }
+
   function dispatchHardwareCommand() {
     if (!hardwareConfig.enabled || !hardwareConfig.url) return;
+    if (typeof WebSocket !== "function") return;
+    if (hardwareInBackoff()) return;
+
     try {
+      // Reuse: an open socket that already knows its device needs one frame,
+      // not a handshake and a scan.
+      if (hardwareReady()) {
+        hardwareVibrate();
+        return;
+      }
+      // A handshake or scan is already in flight: let it finish rather than
+      // racing a second connection against it.
+      if (hwSocket) return;
+
+      const epoch = hwEpoch;
       const socket = new WebSocket(hardwareConfig.url);
-      let deviceIndex = null;
-      let stopped = false;
-      const stop = function () {
-        if (stopped) return;
-        stopped = true;
-        if (deviceIndex !== null && socket.readyState === WebSocket.OPEN) {
-          socket.send(JSON.stringify({ StopDeviceCmd: { Id: 4, DeviceIndex: deviceIndex } }));
-        }
-        setTimeout(function () {
-          try { socket.close(); } catch (err) { /* ignore */ }
-        }, 100);
-      };
+      hwSocket = socket;
+      hwDeviceIndex = null;
+
+      hwWatchdogTimer = setTimeout(function () {
+        hwWatchdogTimer = 0;
+        if (epoch !== hwEpoch) return;
+        console.warn("QuestingAdventurer: Intiface did not answer in time");
+        hardwareBackoff();
+      }, HARDWARE_WATCHDOG_MS);
+
       socket.addEventListener("open", function () {
-        socket.send(JSON.stringify({
-          RequestServerInfo: {
-            Id: 1,
-            ClientName: "Questing Adventurer",
-            MessageVersion: 1,
-          },
-        }));
+        if (epoch !== hwEpoch) return;
+        try {
+          socket.send(JSON.stringify({
+            RequestServerInfo: { Id: 1, ClientName: "Questing Adventurer", MessageVersion: 1 },
+          }));
+        } catch (err) {
+          hardwareBackoff();
+        }
       });
       socket.addEventListener("message", function (event) {
+        if (epoch !== hwEpoch) return;
         let message;
-        try { message = JSON.parse(event.data); } catch (err) { return; }
+        try {
+          message = JSON.parse(event.data);
+        } catch (err) {
+          return;
+        }
         if (message.ServerInfo && hardwareConfig.enabled) {
           socket.send(JSON.stringify({ StartScanning: { Id: 2 } }));
         }
-        if (message.DeviceAdded && deviceIndex === null) {
-          deviceIndex = message.DeviceAdded.DeviceIndex;
-          socket.send(JSON.stringify({
-            ScalarCmd: {
-              Id: 3,
-              DeviceIndex: deviceIndex,
-              Scalars: [
-                {
-                  Index: 0,
-                  Scalar: Math.max(0, Math.min(1, Number(hardwareConfig.intensity) || 0)),
-                  ActuatorType: "Vibrate",
-                },
-              ],
-            },
-          }));
-          setTimeout(stop, Math.max(100, Number(hardwareConfig.durationMs) || 1000));
+        if (message.DeviceAdded && hwDeviceIndex === null) {
+          hwDeviceIndex = message.DeviceAdded.DeviceIndex;
+          // The handshake is done: the watchdog has nothing left to watch, and
+          // leaving it armed would tear the connection down mid-command.
+          if (hwWatchdogTimer) {
+            clearTimeout(hwWatchdogTimer);
+            hwWatchdogTimer = 0;
+          }
+          hwBackoffMs = 0;
+          hwBackoffUntil = 0;
+          hardwareVibrate();
         }
       });
       socket.addEventListener("error", function () {
+        if (epoch !== hwEpoch) return;
         console.warn("QuestingAdventurer: Intiface connection failed");
-        stop();
+        hardwareBackoff();
       });
-      setTimeout(stop, 5000);
+      socket.addEventListener("close", function () {
+        if (epoch !== hwEpoch) return;
+        // Closed from the other side (Intiface restarted): forget the device
+        // and the socket so the next completion reconnects.
+        if (hwSocket === socket) {
+          hwSocket = null;
+          hwDeviceIndex = null;
+        }
+        clearHardwareTimers();
+      });
     } catch (err) {
       console.warn("QuestingAdventurer: Intiface dispatch failed", err);
     }
@@ -596,6 +754,7 @@
       closeRun(triggerId, reason || "session-end");
     }
     currentSession.endedAt = Date.now();
+    markLogDirty();
     currentSession = null;
     openRuns = {};
     sessionStateCache = null;
@@ -607,14 +766,38 @@
     if (!silent) render();
   }
 
+  /**
+   * A snapshot the living log cannot change under the write.
+   *
+   * This used to be JSON.parse(JSON.stringify(questLog)): a full deep copy of
+   * up to 200 sessions x 2000 events on the main thread, every 800 ms, to
+   * protect a payload that is serialized on the way out anyway. Only the
+   * session still being written to can change — an ended session is never
+   * touched again, and trimming replaces an `events` array rather than
+   * mutating one — so the copy is the array of sessions plus the live session
+   * (its object and its event array). Everything else is shared.
+   */
+  function snapshotQuestLog() {
+    const sessions = questLog.sessions.map(function (session) {
+      if (session !== currentSession) return session;
+      return Object.assign({}, session, { events: session.events.slice() });
+    });
+    return { schema: LOG_SCHEMA, sessions: sessions };
+  }
+
   function flushQuestLogSave() {
     if (logSaving) {
       logPending = true;
       return;
     }
+    // Nothing has changed since the last write that landed: the debounce fired
+    // after a no-op, or pagehide flushed a quiet page. Skip the read + PUT
+    // instead of sending the same log again.
+    if (logRevision === logSavedRevision) return;
     logSaving = true;
     logPending = false;
-    const snapshot = JSON.parse(JSON.stringify(questLog));
+    const revision = logRevision;
+    const snapshot = snapshotQuestLog();
     storage.saveKey(LOG_KEY, snapshot, LOG_CS_KEY, "Questing Adventurer quest log", function (latest) {
       // Merge by session id so a concurrent tab's sessions are not dropped.
       // The snapshot wins per id: it is the tab that owns this session.
@@ -627,9 +810,14 @@
       return { schema: LOG_SCHEMA, sessions: sessions.slice(-MAX_SESSIONS) };
     }).then(function () {
       logSaving = false;
+      // Only what was in the snapshot is on the server; a change recorded
+      // while the write was in flight still has logRevision above this.
+      if (revision > logSavedRevision) logSavedRevision = revision;
       if (logPending) flushQuestLogSave();
     }).catch(function (err) {
       console.error("QuestingAdventurer: failed to save quest log:", err);
+      // Not marked saved: the next flush (the pending one, or the next event)
+      // sends it again.
       logSaving = false;
       if (logPending) flushQuestLogSave();
     });
@@ -1905,12 +2093,23 @@
       state.showAddControls = stored.showAddControls === true;
       state.showManualControls = stored.showManualControls === true;
       if (stored.hardware && typeof stored.hardware === "object") {
+        const nextUrl = typeof stored.hardware.url === "string" && stored.hardware.url ? stored.hardware.url : "ws://localhost:12345";
+        const nextEnabled = stored.hardware.enabled === true;
+        // The bridge is on a different endpoint now, or was switched off: the
+        // connection that is open belongs to the old configuration and must
+        // not stay (or keep a timer running) after the settings changed.
+        if (hwSocket && (nextUrl !== hardwareConfig.url || !nextEnabled)) {
+          teardownHardware();
+        }
         hardwareConfig = {
-          enabled: stored.hardware.enabled === true,
-          url: typeof stored.hardware.url === "string" && stored.hardware.url ? stored.hardware.url : "ws://localhost:12345",
+          enabled: nextEnabled,
+          url: nextUrl,
           intensity: typeof stored.hardware.intensity === "number" ? Math.max(0, Math.min(1, stored.hardware.intensity)) : 0.4,
           durationMs: typeof stored.hardware.durationMs === "number" ? Math.max(100, Math.min(10000, stored.hardware.durationMs)) : 1000,
         };
+      } else if (hwSocket) {
+        // No hardware block at all: nothing is enabled, so nothing may stay open.
+        teardownHardware();
       }
       if (
         stored.panelSize &&
@@ -2625,6 +2824,19 @@
     }
     row.appendChild(nameEl);
 
+    // A trigger that is not active cannot fire (deactivated from its own ×, or
+    // left with no moves after a detach). The row says so instead of looking
+    // exactly like one that works; the way back is the + button on this row or
+    // Manual selection.
+    if (!trigger.active) {
+      row.classList.add("questing-adventurer-panel__trigger--inactive");
+      const stateEl = document.createElement("span");
+      stateEl.className = "questing-adventurer-panel__trigger-state";
+      stateEl.textContent = "inactive";
+      stateEl.title = "Inactive: attach a move or activate it to use this trigger again";
+      row.appendChild(stateEl);
+    }
+
     // "2/4" for the run this trigger is currently in. The denominator is the
     // attached list, not a count of how often the trigger happened — see the
     // Quest Log header comment for why that distinction matters.
@@ -2800,9 +3012,24 @@
     );
 
     const delBtn = document.createElement("button");
-    delBtn.dataset.action = "delete-move";
+    delBtn.type = "button";
+    delBtn.dataset.action = "detach-move";
     delBtn.dataset.id = move.id;
-    delBtn.title = "Delete move";
+    if (parentTriggerId) delBtn.dataset.triggerId = parentTriggerId;
+    // It detaches the move from the trigger this row is shown under; the move
+    // itself stays in the library (the settings page owns library deletion).
+    // "Delete move" promised something else, which is why the same × read as
+    // a destructive action on the library.
+    const parentTrigger = parentTriggerId
+      ? state.triggers.find(function (t) { return t.id === parentTriggerId; })
+      : null;
+    delBtn.title = parentTrigger ? "Detach from " + parentTrigger.name : "Detach from trigger";
+    delBtn.setAttribute(
+      "aria-label",
+      parentTrigger
+        ? "Detach " + move.text + " from " + parentTrigger.name
+        : "Detach " + move.text + " from its trigger"
+    );
     delBtn.textContent = "\u00d7";
 
     controls.appendChild(renameBtn);
@@ -3119,25 +3346,35 @@
     }
   }
 
-  function deleteMove(id) {
-    // v2: moves live in the global library, but the overlay's delete button
-    // detaches the move from its parent trigger (not deleting from the
-    // library). The settings page handles library-level deletion.
-    // Determine the parent trigger via the row's data attribute.
-    for (let i = 0; i < state.triggers.length; i++) {
-      const trigger = state.triggers[i];
-      if (!Array.isArray(trigger.attachedMoveIds)) continue;
-      const idx = trigger.attachedMoveIds.indexOf(id);
-      if (idx !== -1) {
-        trigger.attachedMoveIds.splice(idx, 1);
-        if (trigger.attachedMoveIds.length === 0) {
-          trigger.active = false;
-        }
-        queueSave();
-        render();
-        return;
-      }
+  // Detach one move from ONE trigger. The move stays in the global library and
+  // stays attached to any other trigger that names it; the settings page owns
+  // deleting a move from the library.
+  //
+  // Two things this used to get wrong: it walked the trigger list and detached
+  // from the first trigger that happened to hold the id (not necessarily the
+  // row that was clicked, when a move is attached to two triggers), and when
+  // the last move went it set `active = false` without saying anything — the
+  // trigger simply stopped firing.
+  function detachMove(moveId, triggerId) {
+    const trigger = state.triggers.find(function (n) {
+      return n.type === "trigger" && n.id === triggerId;
+    });
+    if (!trigger || !Array.isArray(trigger.attachedMoveIds)) return;
+    const idx = trigger.attachedMoveIds.indexOf(moveId);
+    if (idx === -1) return;
+    trigger.attachedMoveIds.splice(idx, 1);
+    const move = state.moves.find(function (m) { return m.id === moveId; });
+    let message = "Detached " + ((move && move.text) || "move") + " from " + trigger.name + ".";
+    if (trigger.attachedMoveIds.length === 0) {
+      // A trigger with no moves cannot fire. It goes inactive, and both the
+      // screen reader and the row say so: the way back is attaching a move
+      // again (the trigger's + button, or Manual selection).
+      trigger.active = false;
+      message += " " + trigger.name + " has no moves left and is now inactive — attach a move to use it again.";
     }
+    queueSave();
+    announceToAria(message);
+    render();
   }
 
   function deleteTrigger(id) {
@@ -3288,8 +3525,8 @@
         if (prompt) prompt.remove();
         break;
       }
-      case "delete-move":
-        if (id) deleteMove(id);
+      case "detach-move":
+        if (id) detachMove(id, el.dataset.triggerId || null);
         break;
       case "deactivate-trigger":
         if (id) deactivateTrigger(id);
@@ -3648,5 +3885,7 @@
     // panel into a player that is already being torn down.
     endSession("pagehide", true);
     flushQuestLogSave();
+    // No socket and no release timer may outlive the page that opened them.
+    teardownHardware();
   });
 })();

@@ -32,6 +32,12 @@
   var listeners = [];
   var loading = null;
   var mode = "browser"; // "browser" | "server"
+  // csLib is present but the server copy could not be READ, so what is on
+  // screen is the browser copy. Distinct from "csLib is not installed": one is
+  // a failure to recover from, the other is the normal browser-only mode, and
+  // the settings page words them differently. A refused WRITE is not this
+  // state — the page reports that in its own save bar, with its own Retry.
+  var degraded = false;
 
   function hasCsLib() {
     return !!(
@@ -104,10 +110,20 @@
     return mode;
   }
 
+  /** True when the server copy could not be read and the browser copy is what is on screen. */
+  function isDegraded() {
+    return degraded;
+  }
+
   /**
-   * Read the persisted config once. Safe to call from every surface: the
-   * promise is memoized, and a failed server read leaves the browser copy in
-   * place rather than resetting the UI.
+   * Read the persisted config once.
+   *
+   * The browser copy is adopted first, synchronously, so the page has something
+   * to draw. A server read that then succeeds replaces it; a server read that
+   * FAILS keeps the browser copy, sets `degraded` (the page says it is on the
+   * local copy rather than pretending it is in sync) and drops the memoized
+   * promise — otherwise the failure would be cached for the life of the tab and
+   * a retry could never read the server again.
    */
   function load() {
     if (loading) return loading;
@@ -117,6 +133,7 @@
 
     if (!hasCsLib()) {
       mode = "browser";
+      degraded = false;
       return Promise.resolve(get());
     }
 
@@ -126,6 +143,7 @@
       })
       .then(function (stored) {
         mode = "server";
+        degraded = false;
         var server = S.sanitizeConfig(stored);
 
         if (server.domains.length === 0 && current.domains.length > 0) {
@@ -143,7 +161,12 @@
       })
       .catch(function (err) {
         console.error("ExternalLinkGroups: could not read plugin config", err);
+        // Keep the browser copy on screen, but say so. `loading = null` makes
+        // the next load() a real retry: a memoized rejected-or-fallback promise
+        // would make "Retry" a no-op.
+        loading = null;
         mode = "browser";
+        degraded = true;
         return get();
       });
 
@@ -154,28 +177,43 @@
    * Persist the whole config object. `csLib.setConfiguration` replaces the
    * plugin's entire config map, so the argument is always the full object —
    * never a partial patch.
+   *
+   * One snapshot per call: the write, the adopt on success and the browser
+   * mirror are that value. Nothing in memory or in localStorage moves until the
+   * server (or the browser-only path) accepts it — the old code adopted first,
+   * so a refused write left memory ahead of the server and `get()` returned
+   * values that had never been saved.
    */
   function save(config) {
-    adopt(config);
-    notify();
+    var snapshot = S.sanitizeConfig(config);
 
     if (!hasCsLib()) {
       mode = "browser";
+      degraded = false;
+      adopt(snapshot);
+      notify();
       return Promise.resolve({ ok: true, mode: mode });
     }
 
     return Promise.resolve()
       .then(function () {
-        return window.csLib.setConfiguration(S.CONFIG_KEY, clone(current));
+        return window.csLib.setConfiguration(S.CONFIG_KEY, clone(snapshot));
       })
       .then(function () {
         mode = "server";
+        degraded = false;
+        adopt(snapshot);
+        notify();
         return { ok: true, mode: mode };
       })
       .catch(function (err) {
         console.error("ExternalLinkGroups: could not save plugin config", err);
-        mode = "browser";
-        // The browser copy is already written; only the server write failed.
+        // Memory and the browser mirror keep the last confirmed config, and the
+        // mode does not flip to "browser": csLib is still there, its write was
+        // refused. `degraded` is left alone — it speaks about the READ path
+        // (whether the browser copy is on screen because the server copy could
+        // not be read), and the page already reports a refused write in its
+        // own save bar with a Retry. The draft stays dirty.
         return { ok: false, mode: mode, error: err };
       });
   }
@@ -204,6 +242,7 @@
     reset: reset,
     subscribe: subscribe,
     storageMode: storageMode,
+    degraded: isDegraded,
     hasCsLib: hasCsLib,
   };
 })();

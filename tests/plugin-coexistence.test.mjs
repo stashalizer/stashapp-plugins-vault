@@ -1,15 +1,16 @@
 /**
- * Coexistence test: ExternalLinkGroups alongside the Carbon Arc theme.
+ * Coexistence tests: ExternalLinkGroups alongside the Carbon Arc theme, and
+ * several plugins sharing Stash's extension points at once.
  *
  *   node --test "tests/**\/*.test.mjs"
  *
  * (Do not write the recursive test glob unescaped in this header: the
  * star-slash inside it closes the block comment. See the note in AGENTS.md.)
  *
- * Both plugins are installed from this repository at the same time, so they run
- * in one Stash UI. This suite loads the real files of both, in the order Stash
- * loads plugins (plugin id, so CarbonArc first), into one sandbox and asserts
- * the parts that can actually collide:
+ * Part 1 (tests 1–12). Both plugins are installed from this repository at the
+ * same time, so they run in one Stash UI. This suite loads the real files of
+ * both, in the order Stash loads plugins (plugin id, so CarbonArc first), into
+ * one sandbox and asserts the parts that can actually collide:
  *
  *   1. `patch.before("PluginRoutes")` and `patch.before("SettingsToolsSection")`
  *      — the route and launcher card ExternalLinkGroups adds survive intact,
@@ -27,6 +28,14 @@
  * registered function receives the current argument list and returns the next
  * one. `patch.instead` appends the next renderer to that list, so the last
  * argument is a function the wrapper calls to draw the original.
+ *
+ * Part 2 (tests 13–15, EG-7). More than one plugin in the same Settings > Tools
+ * card: the six settings scripts that patch `SettingsToolsSection` run in one
+ * permissive sandbox, and the chain is driven the way Stash drives it ("Tools",
+ * then "Scene Tools") to prove the shared Plugin tools group is built once and
+ * never duplicated. The overlay half reads the real roots and z-index values
+ * from source: no overlay styles another's root, the ladder is ordered, and
+ * SceneRotation's default corner is no longer QuestingAdventurer's.
  */
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -547,4 +556,338 @@ test("the theme's own settings row is not a Stash component the plugin relies on
   assert.match(settings, /patch\.instead\("StringSetting"/);
   assert.ok(!/patch\.before\("SettingsToolsSection"/.test(settings), "no Settings > Tools card any more");
   assert.ok(!/PluginRoutes/.test(settings), "no route any more");
+});
+
+// ---------------------------------------------------------------------------
+// EG-7 — several plugins in one Settings > Tools card, and several overlays
+//        on one player
+// ---------------------------------------------------------------------------
+//
+// Five settings pages add a launcher row to the shared "Plugin tools" group
+// (ExternalLinkGroups, FolderProfiles, MosaicFilter, AudioSupport,
+// QuestingAdventurer) and SceneRotation adds one control row to the same card.
+// All six patch the same Stash container, `SettingsToolsSection`, which Stash
+// renders twice per pass — "Tools" first, "Scene Tools" second — so each
+// plugin counts its own calls and acts only on the odd one.
+//
+// The sandbox below is deliberately permissive: the six settings files are the
+// real ones, but React, Apollo, Bootstrap and csLib are stubs that answer
+// anything, so the only thing under test is the patch chain and the element
+// tree it builds. The overlay scripts are not loaded here — the second half of
+// this section reads their roots and z-index straight from source, which is
+// all that can collide between them without a DOM.
+
+/** Anything-goes stub: callable, constructible, every property answers itself. */
+function permissive(name) {
+  const fn = function () {
+    return permissive(name + "()");
+  };
+  return new Proxy(fn, {
+    get(_target, prop) {
+      if (prop === Symbol.toPrimitive) return () => "";
+      if (prop === "then") return undefined;
+      if (prop === "toString") return () => name;
+      return permissive(name + "." + String(prop));
+    },
+    apply() {
+      return permissive(name + "()");
+    },
+    construct() {
+      return permissive("new " + name);
+    },
+  });
+}
+
+const SETTINGS_FAMILY = [
+  ["FolderProfiles", ["FolderProfilesShared.js", "FolderProfilesStorage.js", "FolderProfilesSettings.js"]],
+  ["MosaicFilter", ["MosaicFilterShared.js", "MosaicFilterStorage.js", "MosaicFilterSettings.js"]],
+  ["QuestingAdventurer", ["QuestingAdventurerStorage.js", "QuestingAdventurerShared.js", "QuestingAdventurerSettings.js"]],
+  ["AudioSupport", ["AudioSupportShared.js", "AudioSupportStorage.js", "AudioSupportSettings.js"]],
+  ["SceneRotation", ["SceneRotationSettings.js"]],
+  ["ExternalLinkGroups", [
+    "ExternalLinkGroupsShared.js",
+    "ExternalLinkGroupsStore.js",
+    "ExternalLinkGroupsIcons.js",
+    "ExternalLinkGroupsScan.js",
+    "ExternalLinkGroupsSettings.js",
+  ]],
+];
+
+/** Boot every settings script that puts a row into Settings > Tools. */
+function loadSettingsFamily() {
+  const before = {};
+  const patch = {
+    before(name, fn) {
+      (before[name] = before[name] || []).push(fn);
+    },
+    after() {},
+    instead() {},
+  };
+
+  function createElement(type, props, ...children) {
+    const merged = Object.assign({}, props);
+    if (children.length === 1) merged.children = children[0];
+    else if (children.length > 1) merged.children = children;
+    return { type, props: merged };
+  }
+
+  const React = {
+    Fragment: Symbol("Fragment"),
+    createElement,
+    useState: (initial) => [typeof initial === "function" ? initial() : initial, () => {}],
+    useEffect: () => undefined,
+    useLayoutEffect: () => undefined,
+    useCallback: (fn) => fn,
+    useMemo: (fn) => fn(),
+    useRef: (initial) => ({ current: initial }),
+    forwardRef: (fn) => fn,
+    createContext: (value) => ({ Provider: "Provider", Consumer: "Consumer", _value: value }),
+    useContext: () => ({}),
+  };
+
+  const doc = {
+    addEventListener() {},
+    removeEventListener() {},
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    getElementById: () => null,
+    createElement: () => permissive("node"),
+    documentElement: {
+      classList: { add() {}, remove() {}, contains: () => false },
+      setAttribute() {},
+      removeAttribute() {},
+      getAttribute: () => null,
+      style: {},
+    },
+    body: {
+      classList: { add() {}, remove() {}, contains: () => false },
+      appendChild() {},
+      removeChild() {},
+      style: {},
+      dataset: {},
+    },
+    head: { appendChild() {} },
+    readyState: "complete",
+    title: "",
+  };
+
+  // window IS the global, the way it is in a browser: the settings scripts
+  // read `PluginApi` and `csLib` bare, not off `window`.
+  const sandbox = {};
+  sandbox.PluginApi = {
+    React,
+    ReactDOM: { createPortal: (node) => node },
+    libraries: permissive("libraries"),
+    components: permissive("components"),
+    hooks: permissive("hooks"),
+    utils: permissive("utils"),
+    GQL: permissive("GQL"),
+    patch,
+  };
+  sandbox.csLib = permissive("csLib");
+  sandbox.csLib.getConfiguration = () => Promise.resolve({});
+  sandbox.csLib.setConfiguration = () => Promise.resolve(true);
+  sandbox.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+  sandbox.location = { pathname: "/", search: "", hash: "", origin: "http://localhost", href: "http://localhost/" };
+  sandbox.history = { pushState() {}, replaceState() {} };
+  sandbox.addEventListener = () => {};
+  sandbox.removeEventListener = () => {};
+  sandbox.setTimeout = setTimeout;
+  sandbox.clearTimeout = clearTimeout;
+  sandbox.setInterval = () => 0;
+  sandbox.clearInterval = () => {};
+  sandbox.requestAnimationFrame = () => 0;
+  sandbox.cancelAnimationFrame = () => {};
+  sandbox.getComputedStyle = () => ({ getPropertyValue: () => "" });
+  sandbox.matchMedia = () => ({ matches: false, addEventListener() {}, addListener() {} });
+  sandbox.MutationObserver = function () {
+    this.observe = () => {};
+    this.disconnect = () => {};
+  };
+  sandbox.WebSocket = function () {};
+  sandbox.document = doc;
+  sandbox.console = { log() {}, warn() {}, error() {}, info() {} };
+  sandbox.window = sandbox;
+  sandbox.self = sandbox;
+  sandbox.globalThis = sandbox;
+
+  vm.createContext(sandbox);
+  for (const [dir, names] of SETTINGS_FAMILY) {
+    for (const name of names) {
+      vm.runInContext(
+        read(dir, name).replace(/\r\n?/g, "\n"),
+        sandbox,
+        { filename: dir + "/" + name }
+      );
+    }
+  }
+  return { before };
+}
+
+/** Walk real element objects only — function components are not rendered. */
+function collectElements(node, visit) {
+  if (!node || typeof node !== "object") return;
+  if (Array.isArray(node)) {
+    node.forEach((child) => collectElements(child, visit));
+    return;
+  }
+  if (node.props) visit(node);
+  if (node.props && node.props.children !== undefined) collectElements(node.props.children, visit);
+}
+
+test("five launchers and one control row share the Plugin tools group without eating each other", () => {
+  const { before } = loadSettingsFamily();
+
+  assert.equal((before.SettingsToolsSection || []).length, 6, "all six settings scripts registered a SettingsToolsSection patch");
+
+  function applyTools(props) {
+    let args = [props];
+    for (const fn of before.SettingsToolsSection) args = fn.apply(null, args);
+    return args[0];
+  }
+
+  // Stash renders the section twice: "Tools" (odd call) then "Scene Tools"
+  // (even call). The Tools pass is the one every plugin acts on.
+  const tools = applyTools({ children: [] });
+  const sceneTools = applyTools({ children: [{ type: "div", props: { "data-stash": "1" } }] });
+  assert.equal(sceneTools.children.length, 1, "the Scene Tools instance passes through untouched");
+  assert.equal(sceneTools.children[0].props["data-stash"], "1");
+
+  // One group, not one per plugin; five launcher rows and the caption.
+  const groups = [];
+  collectElements(tools.children, (node) => {
+    if (node.props && node.props["data-plugin-tools"] !== undefined) groups.push(node);
+  });
+  assert.equal(groups.length, 1, "the six plugins share a single Plugin tools group");
+  const rows = groups[0].props.children;
+  assert.equal(rows.length, 6, "caption + five launcher rows");
+  assert.equal(rows[0].props["data-plugin-tools-label"], "1", "the caption stays first");
+
+  const links = [];
+  rows.slice(1).forEach((row) =>
+    collectElements(row, (node) => {
+      if (node.props && typeof node.props.to === "string") links.push(node.props.to);
+    })
+  );
+  assert.deepEqual(
+    links.slice().sort(),
+    [
+      "/plugins/audiosupport",
+      "/plugins/externalurlgroups",
+      "/plugins/folderprofiles",
+      "/plugins/mosaicfilter",
+      "/plugins/questingadventurer",
+    ],
+    "each of the five launchers appears exactly once"
+  );
+
+  // SceneRotation's row is control, not a launcher: it sits next to the group
+  // as its own .setting row instead of joining it.
+  const plain = (tools.children || []).filter(
+    (node) => node && node.props && node.props["data-plugin-tools"] === undefined && node.props.className === "setting"
+  );
+  assert.equal(plain.length, 1, "SceneRotation contributes one plain .setting row");
+  let rotationHeading = null;
+  collectElements(plain[0], (node) => {
+    if (node.type === "h3" && typeof node.props.children === "string") rotationHeading = node.props.children;
+  });
+  assert.equal(rotationHeading, "Scene Rotation");
+
+  // Second render pass, fresh props: still one group, still five rows, still
+  // one control row — nothing accumulates on re-render.
+  const again = applyTools({ children: [] });
+  const groupsAgain = [];
+  collectElements(again.children, (node) => {
+    if (node.props && node.props["data-plugin-tools"] !== undefined) groupsAgain.push(node);
+  });
+  assert.equal(groupsAgain.length, 1);
+  assert.equal(groupsAgain[0].props.children.length, 6, "no duplicated launcher after a re-render");
+  assert.equal(again.children.length, 2, "the group plus the rotation row, still");
+});
+
+// Source-level checks: the overlays cannot share a DOM root, and their
+// z-index ladder is a choice, not an accident.
+const cssOf = (dir, name) => read(dir, name).replace(/\/\*[\s\S]*?\*\//g, "");
+
+/** z-index of the first rule whose selector is `selector`. */
+function zIndexOf(css, selector) {
+  const at = css.indexOf(selector + " {");
+  assert.ok(at !== -1, selector + " rule exists");
+  const block = css.slice(at, css.indexOf("}", at));
+  const m = /z-index:\s*(\d+)/.exec(block);
+  assert.ok(m, selector + " declares a z-index");
+  return Number(m[1]);
+}
+
+test("player overlays have distinct roots and a deliberate z-index ladder", () => {
+  const audioCss = cssOf("AudioSupport", "AudioSupport.css");
+  const mosaicCss = cssOf("MosaicFilter", "MosaicFilter.css");
+  const rotationCss = cssOf("SceneRotation", "SceneRotation.css");
+  const questCss = cssOf("QuestingAdventurer", "QuestingAdventurer.css");
+
+  const roots = [".audio-support-overlay", ".mosaic-filter-chrome", ".scene-rotation-bar", ".questing-adventurer-panel"];
+  assert.equal(new Set(roots).size, 4, "four distinct overlay root selectors");
+
+  // No overlay's stylesheet styles another overlay's root.
+  const sheets = [
+    ["AudioSupport", audioCss],
+    ["MosaicFilter", mosaicCss],
+    ["SceneRotation", rotationCss],
+    ["QuestingAdventurer", questCss],
+  ];
+  const rootOwner = new Map([
+    [".audio-support-overlay", "AudioSupport"],
+    [".mosaic-filter-chrome", "MosaicFilter"],
+    [".scene-rotation-bar", "SceneRotation"],
+    [".questing-adventurer-panel", "QuestingAdventurer"],
+  ]);
+  for (const [owner, css] of sheets) {
+    for (const root of roots) {
+      if (rootOwner.get(root) === owner) continue;
+      assert.equal(css.includes(root), false, owner + " CSS must not style " + root);
+    }
+  }
+
+  // Root ids/classes the scripts actually build.
+  const audioJs = read("AudioSupport", "AudioSupport.js");
+  assert.match(audioJs, /const OVERLAY_ID = "audio-support-overlay";/, "AudioSupport's root id");
+  assert.match(read("MosaicFilter", "MosaicFilter.js"), /root\.className = "mosaic-filter-chrome";/, "MosaicFilter's root class");
+  assert.match(read("SceneRotation", "SceneRotation.js"), /bar\.className = "scene-rotation-bar"/, "SceneRotation's root class");
+  assert.match(read("QuestingAdventurer", "QuestingAdventurer.js"), /questing-adventurer-panel/, "QuestingAdventurer's root class");
+
+  // The ladder: AudioSupport sits on top, MosaicFilter below it, the two
+  // rotation/quest bars share the lowest rung and cannot collide (see below).
+  const ladder = {
+    audio: zIndexOf(audioCss, ".audio-support-overlay"),
+    mosaic: zIndexOf(mosaicCss, ".mosaic-filter-chrome"),
+    rotation: zIndexOf(rotationCss, ".scene-rotation-bar"),
+    quest: zIndexOf(questCss, ".questing-adventurer-panel"),
+  };
+  assert.deepEqual(ladder, { audio: 20, mosaic: 11, rotation: 10, quest: 10 }, "z-index ladder: " + JSON.stringify(ladder));
+  assert.ok(ladder.audio > ladder.mosaic && ladder.mosaic > ladder.rotation, "documented order, not an accident");
+});
+
+test("the SceneRotation overlay no longer defaults into the QuestingAdventurer panel's corner", () => {
+  const questCss = cssOf("QuestingAdventurer", "QuestingAdventurer.css");
+  const questPanel = questCss.slice(questCss.indexOf(".questing-adventurer-panel {"), questCss.indexOf("}", questCss.indexOf(".questing-adventurer-panel {")));
+  assert.match(questPanel, /top: 8px;/, "QuestingAdventurer's panel is anchored top-right");
+  assert.match(questPanel, /right: 8px;/);
+  assert.match(questPanel, /z-index: 10;/);
+
+  const rotationJs = read("SceneRotation", "SceneRotation.js").replace(/\r\n?/g, "\n");
+  const def = rotationJs.slice(rotationJs.indexOf("function defaultBarPos() {"), rotationJs.indexOf("function placeBar() {"));
+  assert.match(def, /x: Math\.max\(0, Math\.min\(1, BAR_INSET \/ width\)\)/, "x is measured from the left edge");
+  assert.match(
+    def,
+    /y: Math\.max\(0, Math\.min\(1, \(height - barH - BAR_INSET - CONTROL_BAR_RESERVED\) \/ height\)\)/,
+    "y is measured from the bottom, above the control-bar strip"
+  );
+  assert.equal(/x: 1, y: 0/.test(def), false, "the old top-right default is gone");
+  assert.match(rotationJs, /var CONTROL_BAR_RESERVED = 44;/, "the strip kept clear for the videojs control bar");
+
+  const rotationCss = cssOf("SceneRotation", "SceneRotation.css");
+  const bar = rotationCss.slice(rotationCss.indexOf(".scene-rotation-bar {"), rotationCss.indexOf("}", rotationCss.indexOf(".scene-rotation-bar {")));
+  assert.match(bar, /bottom: 52px;/, "the pre-JS fallback is bottom-anchored (8 + 44)");
+  assert.match(bar, /top: auto;/);
+  assert.equal(/top: 8px;/.test(bar), false, "no top-anchored fallback left");
 });

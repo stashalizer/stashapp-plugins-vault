@@ -14,9 +14,9 @@
  *
  * EG-2: a refused server write still advanced savedRef/savedHideRef and reset
  * the draft, which marked the page clean, disabled Save and left no retry.
- * Now only result.ok adopts; a failure keeps the draft dirty, says it was
- * saved in this browser only, tags the message with code "write", and turns
- * the Save button into "Retry save".
+ * Now only result.ok adopts; a failure keeps the draft dirty, says nothing was
+ * saved (the store adopts nothing on a refusal either — EG-4), tags the message
+ * with code "write", and turns the Save button into "Retry save".
  *
  * The settings component has no stateful render test (the smoke renderer in
  * external-link-groups-render.test.mjs is one-pass and inert), so these
@@ -182,13 +182,16 @@ test("only a successful save adopts the draft and updates the saved snapshot", (
   }
 });
 
-test("a refused write keeps dirty, explains the local-only copy, and offers Retry save", () => {
+test("a refused write keeps dirty, says nothing was saved, and offers Retry save", () => {
   const onSave = sliceBetween(JS, "var onSave = useCallback(", "var onReset = useCallback(");
 
   assert.match(onSave, /setSaveFailed\(true\);/);
   assert.match(onSave, /kind: "error",[\s\S]*?where: "bar",[\s\S]*?code: "write",/);
   assert.match(onSave, /Stash rejected the write/, "the message names the rejected write");
-  assert.match(onSave, /saved in this browser only, not on the server/, "and says where the data did land");
+  // EG-4: the store no longer adopts a refused write, so the old wording ("saved
+  // in this browser only") would be a lie — the draft on screen is the only copy.
+  assert.match(onSave, /nothing was saved, here or on the server/, "and says that nothing was persisted anywhere");
+  assert.equal(/saved in this browser only/.test(onSave), false, "the old claim is gone");
   assert.match(onSave, /Retry save/, "and points at the retry action");
   assert.ok(!/See the console/.test(onSave), "the console is no longer the only guidance");
 
@@ -210,4 +213,129 @@ test("Discard and Reset clear the retry state, and error messages do not auto-cl
   assert.match(reset, /setSaveFailed\(false\);/);
   // Errors are a state, not an acknowledgement: useAutoClear skips them.
   assert.match(JS, /if \(!value \|\| value\.kind === "error"\) return undefined;/);
+});
+
+// ---------------------------------------------------------------------------
+// EG-3 — the clear confirm's focus, per-row names, suggestion focus
+// ---------------------------------------------------------------------------
+
+test("the Clear-configuration confirm takes focus on Cancel, gives it back, and Esc backs out", () => {
+  const effect = sliceBetween(
+    JS,
+    "// Focus follows the Clear-configuration confirm",
+    "// Focus survives the reorder/removal"
+  );
+  assert.match(effect, /if \(confirming\) \{\s*confirmWasOpenRef\.current = true;\s*if \(clearCancelRef\.current/, "Cancel takes focus when the group opens");
+  assert.match(effect, /if \(!confirmWasOpenRef\.current\) return;\s*confirmWasOpenRef\.current = false;\s*if \(clearTriggerRef\.current/, "the trigger takes it back when the group closes, and never on first mount");
+  assert.match(effect, /\}, \[confirming\]\);/);
+
+  const confirm = sliceBetween(JS, "confirming\n          ? h(", ": h(\n              \"button\",\n              {\n                type: \"button\",\n                className: \"elg-set__link\",");
+  assert.match(confirm, /role: "group",/, "still a labelled group");
+  assert.match(confirm, /if \(event\.key === "Escape"\) \{\s*event\.stopPropagation\(\);\s*setConfirming\(false\);/, "Esc cancels");
+  assert.match(confirm, /ref: clearCancelRef,/, "Cancel is the focus target");
+  assert.match(JS, /ref: clearTriggerRef,/, "the trigger is remembered for the way back");
+  assert.match(confirm, /setConfirming\(false\)/, "Cancel closes it too");
+});
+
+test("each domain field is named for its row and points at its own error", () => {
+  assert.match(
+    JS,
+    /"aria-label": "Domains for row " \+ \(index \+ 1\) \+ \(primary \? " — " \+ primary : ""\)/,
+    "row number and primary domain, not six fields all called Domains"
+  );
+  assert.equal(/"aria-label": "Domains",/.test(JS), false, "the anonymous name is gone");
+  assert.match(JS, /var errorId = "elg-set-error-" \+ row\.uid;/, "the error has an id derived from the row uid");
+  assert.match(JS, /"aria-describedby": row\.error \? errorId : undefined,/);
+  assert.match(JS, /row\.error \? h\("span", \{ className: "elg-set__error", id: errorId \}, row\.error\) : null/);
+});
+
+test("adding a suggestion moves the caret to the next suggestion, or the add input", () => {
+  const helpers = sliceBetween(JS, "// Adding a suggestion removes its row from the list", "var suggestionRows = suggestions.map");
+  assert.match(helpers, /var next = suggestions\[at \+ 1\] \|\| suggestions\[at - 1\] \|\| null;/, "next, then previous");
+  assert.match(helpers, /\? \{ action: "suggest-add", domain: next\.domain \}\s*: \{ action: "add-input" \};/, "and the add input when that was the last");
+  assert.match(helpers, /pendingFocusRef\.current = remaining\.length\s*\? \{ action: "suggest-add", domain: remaining\[0\]\.domain \}\s*: \{ action: "add-input" \};/, "Add selected does the same");
+
+  assert.match(JS, /"data-suggest-domain": item\.domain/, "a suggestion row can be found after the list moves");
+  assert.match(JS, /addOneSuggestion\(item\.domain\);/, "the row's Add goes through the helper");
+  assert.match(JS, /addSelectedSuggestions\(\);/, "and so does Add selected");
+
+  const effect = sliceBetween(JS, "} else if (pending.action === \"suggest-add\") {", "} else if (pending.uid) {");
+  assert.match(effect, /document\.querySelectorAll\("\.elg-set__suggest-row\[data-suggest-domain\]"\)/);
+  assert.match(effect, /if \(!target\) target = document\.querySelector\("\.elg-set__add input"\);/, "with the add input as the last resort");
+});
+
+// ---------------------------------------------------------------------------
+// EG-4 — the page says when it is on the browser copy
+// ---------------------------------------------------------------------------
+
+test("the page reads the store's degraded flag and says which copy is on screen", () => {
+  assert.match(JS, /var degradedPair = useState\(Store\.degraded \? Store\.degraded\(\) : false\);/, "the flag is read from the store");
+  assert.equal((JS.match(/setDegraded\(Store\.degraded \? Store\.degraded\(\) : false\);/g) || []).length, 3, "after load, after a save and after a reset");
+
+  const tail = sliceBetween(JS, "degraded\n          ? h(", ": h(\n              \"p\",\n              { className: \"elg-set__storage\" },");
+  assert.match(tail, /role: "status"/, "announced, not silent");
+  assert.match(tail, /could not be reached, so the copy saved in this browser is on screen/, "it says the copy may be out of date instead of claiming the server copy is shown");
+  assert.match(tail, /onClick: function \(\) \{\s*setLoadNonce\(function \(n\) \{/, "and offers a real retry");
+  assert.match(JS, /\}, \[loadNonce\]\);/, "Retry re-runs the load effect");
+
+  // The three modes are distinct: degraded is not "csLib is not installed".
+  const plain = sliceBetween(JS, "          : h(\n              \"p\",\n              { className: \"elg-set__storage\" },", "confirming\n          ? h(");
+  assert.match(plain, /CommunityScriptsUILibrary is not installed, so this is stored in this browser's localStorage only\./, "the browser-only text stays for the no-csLib case, behind the degraded branch");
+  assert.match(plain, /mode === "server"\s*\? "Stored in Stash's plugin configuration/, "and the server text for the healthy case");
+});
+
+test("a refused clear leaves the draft and saved snapshot alone and says so", () => {
+  const reset = sliceBetween(JS, "var onReset = useCallback(", "var onClearCache = useCallback(");
+  const failAt = reset.indexOf("if (result && result.ok === false) {");
+  assert.ok(failAt !== -1, "onReset branches on result.ok");
+  const failure = reset.slice(failAt, reset.indexOf("var config = Store.get();"));
+  for (const forbidden of [/savedRef\.current\s*=/, /setDraft\(/, /setHideUrls\(/]) {
+    assert.ok(!forbidden.test(failure), "the refusal branch must not advance saved state: " + forbidden);
+  }
+  assert.match(failure, /setConfirming\(false\);/, "the confirm closes");
+  assert.match(failure, /kind: "error"/);
+  assert.match(failure, /not cleared on the server/);
+  assert.match(reset, /setMessage\(\{ kind: "info", text: "Configuration cleared\.", where: "tail" \}\);/, "the success path is unchanged");
+});
+
+// ---------------------------------------------------------------------------
+// EG-6 — the CSS contract
+// ---------------------------------------------------------------------------
+
+test("the favicon hairline follows the icon's alpha instead of boxing every icon", () => {
+  const detail = read("ExternalLinkGroups.css").replace(/\/\*[\s\S]*?\*\//g, "");
+  const icon = sliceBetween(detail, ".elg-icon {", ".elg-letter {");
+  assert.match(icon, /filter: drop-shadow\(0 0 0\.6px rgba\(127, 127, 127, 0\.55\)\);/, "a drop-shadow from the alpha channel");
+  assert.equal(/box-shadow/.test(icon), false, "no ring around a full-bleed coloured favicon");
+  assert.equal(/background-color/.test(icon), false, "and no grey wash over it");
+  // The letter tile is the fallback and keeps its own box.
+  const letter = sliceBetween(detail, ".elg-letter {", ".elg-count {");
+  assert.match(letter, /background-color: rgba\(127, 127, 127, 0\.16\);/);
+  assert.match(detail, /\.elg-count \{[\s\S]*?font-size: 10px;/, "the count badge is 10px, not 9px");
+});
+
+test("links and icon-only controls are real targets, and the table folds at 820px", () => {
+  const link = sliceBetween(CSS, ".elg-set__link {", ".elg-set__link:hover {");
+  assert.match(link, /min-height: 24px;/);
+  assert.match(link, /font-size: 12px;/, "12px, not the 11px micro step");
+  assert.match(link, /padding: 0\.25rem 0\.45rem;/);
+
+  assert.match(CSS, /\.elg-set__dismiss \{[\s\S]*?min-width: 24px;[\s\S]*?min-height: 24px;/, "the dismiss control is 24px square");
+  assert.match(
+    CSS,
+    /\.elg-set__icon-button,\s*\.elg-set__row \[data-row-action\] \{[\s\S]*?min-width: 24px;[\s\S]*?min-height: 24px;/,
+    "and so are the icon and row action buttons"
+  );
+
+  assert.match(CSS, /@media \(pointer: coarse\) \{/, "touch gets its own step");
+  const coarse = sliceBetween(CSS, "@media (pointer: coarse) {", "@media (prefers-reduced-motion: reduce)");
+  assert.match(coarse, /min-width: 32px;[\s\S]*?min-height: 32px;/, "32px targets");
+  assert.match(coarse, /\.elg-set__link \{[\s\S]*?min-height: 32px;/, "the text link grows too");
+
+  assert.match(CSS, /@media \(max-width: 820px\) \{/, "the narrow breakpoint moved from 760px");
+  assert.equal(/max-width: 760px/.test(CSS), false, "and the old one is gone");
+});
+
+test("the degraded note has its own colour rule", () => {
+  assert.match(CSS, /\.elg-set__storage--degraded \{[\s\S]*?flex-wrap: wrap;/, "the note and its Retry wrap as one row");
 });

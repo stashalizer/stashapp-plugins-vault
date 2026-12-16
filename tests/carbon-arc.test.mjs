@@ -33,6 +33,13 @@
  *  10. The select caret — Stash and this theme both paint it with a
  *      `background` shorthand, so it disappears on any select with a class
  *      unless the rule that draws it outranks both.
+ *  11. The derived surfaces — the hover, selected and disabled grounds are
+ *      tokens with the old literal kept only as a fallback, so the palette
+ *      cannot drift from what was painted before.
+ *  12. The pressed tile — `:active` is outside the hover gate, and the
+ *      selected tile keeps its signal while pressed.
+ *  13. The copy result — spoken through a polite live region, because a
+ *      focused button's new label is not announced.
  */
 import { readFileSync, statSync } from "node:fs";
 import path from "node:path";
@@ -138,13 +145,29 @@ function boot(options = {}) {
           json: () => Promise.resolve({ data: { configuration: { plugins: stored || {} } } }),
         });
 
+  const timers = { intervals: [], cleared: [] };
+  const listeners = {};
+
   const window = {
     localStorage,
     sessionStorage,
     location: { search },
-    setInterval: () => 0,
-    clearInterval: () => {},
-    addEventListener: () => {},
+    setInterval: (fn, ms) => {
+      const id = timers.intervals.length + 1;
+      timers.intervals.push({ id, fn, ms });
+      return id;
+    },
+    clearInterval: (id) => {
+      timers.cleared.push(id);
+    },
+    addEventListener: (type, fn) => {
+      (listeners[type] || (listeners[type] = [])).push(fn);
+    },
+    removeEventListener: (type, fn) => {
+      const list = listeners[type] || [];
+      const at = list.indexOf(fn);
+      if (at !== -1) list.splice(at, 1);
+    },
   };
 
   const sandbox = { window, document, console, fetch: fetchImpl, URLSearchParams, setTimeout, clearTimeout };
@@ -152,7 +175,7 @@ function boot(options = {}) {
   vm.createContext(sandbox);
   vm.runInContext(read(PLUGIN, "CarbonArcStore.js"), sandbox, { filename: "CarbonArcStore.js" });
 
-  return { window, sandbox, documentElement, style, writes, classes, local };
+  return { window, sandbox, documentElement, style, writes, classes, local, timers, listeners };
 }
 
 /** Let the GraphQL promise chain finish. */
@@ -645,6 +668,60 @@ test("?carbonarc=off paints nothing and parks the stylesheet", () => {
   assert.equal(link.disabled, true);
 });
 
+test("the kill switch stops polling the tick that parks the sheet", () => {
+  // The link is already in the head: one pass, and no timer is ever started.
+  const present = makeLink("/plugin/CarbonArc/css");
+  const ready = boot({ search: "?carbonarc=off", links: [present] });
+  assert.equal(present.media, "not all");
+  assert.equal(ready.timers.intervals.length, 0, "a sheet that is already there needs no poll");
+
+  // The link arrives after this script ran: the poll finds it and stops there
+  // rather than running to the end of its three seconds.
+  const links = [];
+  const late = boot({ search: "?carbonarc=off", links });
+  const timer = late.timers.intervals[0];
+  assert.ok(timer, "a link that is not in the page yet is polled for");
+  assert.equal(timer.ms, 50);
+
+  timer.fn();
+  assert.deepEqual(late.timers.cleared, [], "still waiting: there is nothing to park yet");
+
+  const arriving = makeLink("/plugin/CarbonArc/css");
+  links.push(arriving);
+  timer.fn();
+  assert.equal(arriving.media, "not all", "the tick parks the sheet");
+  assert.deepEqual(late.timers.cleared, [timer.id], "and clears the interval right there");
+
+  timer.fn();
+  assert.deepEqual(late.timers.cleared, [timer.id], "a later pass does not clear it a second time");
+});
+
+test("the kill switch's poll still gives up when the sheet never appears", () => {
+  const { timers } = boot({ search: "?carbonarc=off" });
+  const timer = timers.intervals[0];
+
+  for (let i = 0; i < 60; i += 1) timer.fn();
+  assert.deepEqual(timers.cleared, [], "sixty ticks in — three seconds of a fifty millisecond poll — it is still trying");
+
+  timer.fn();
+  assert.deepEqual(timers.cleared, [timer.id], "and then it gives up, as it always did");
+});
+
+test("a sheet attached late is still parked on load, and the listener leaves with it", () => {
+  const links = [];
+  const { listeners, timers } = boot({ search: "?carbonarc=off", links });
+  assert.equal(listeners.load.length, 1, "the load event is the second chance for a late sheet");
+
+  const late = makeLink("/plugin/CarbonArc/css");
+  links.push(late);
+  listeners.load.slice().forEach((fn) => fn());
+
+  assert.equal(late.media, "not all", "a sheet that arrives with the load event is parked");
+  assert.equal(late.disabled, true);
+  assert.equal(listeners.load.length, 0, "the listener takes itself off: nothing stays on window once the page has settled");
+  assert.deepEqual(timers.cleared, [timers.intervals[0].id], "and the poll stops too");
+});
+
 test("hover-only rules stay behind a hover-capable pointer", () => {
   const css = strip(read(PLUGIN, "CarbonArc.css"));
   const gate = "@media (hover: hover) and (pointer: fine)";
@@ -717,4 +794,104 @@ test("the Tools launcher rows cannot catch a stranger, or cover a control", () =
     /\[data-plugin-tools-label\] \.sub-heading \{[\s\S]{0,240}?text-transform: uppercase/,
     "and reads as a caption, not a heading"
   );
+});
+
+test("the derived surfaces are tokens, with the old literal kept only as the fallback", () => {
+  const tokens = strip(read(PLUGIN, "CarbonArcTokens.css"));
+  const theme = strip(read(PLUGIN, "CarbonArc.css"));
+  const settings = strip(read(PLUGIN, "CarbonArcSettings.css"));
+
+  const derived = [
+    ["--ca-raised-hover", "#212427"],
+    ["--ca-card-selected", "#20211f"],
+    ["--ca-field-disabled", "#101314"],
+  ];
+
+  for (const [token, hex] of derived) {
+    assert.ok(tokens.includes(token + ": " + hex + ";"), token + " is declared in CarbonArcTokens.css");
+    const used = (theme + settings).match(new RegExp("var\\(" + token + ", " + hex + "\\)", "g")) || [];
+    assert.ok(used.length >= 1, "the rules read " + token);
+  }
+
+  // Outside a `var(--ca-x, <hex>)` fallback none of the three literals may
+  // survive: a rule that inlines one is a colour no token change can reach.
+  const bare = (theme + settings).replace(/var\(--ca-[a-z0-9-]+,\s*#[0-9a-f]{6}\)/g, "");
+  for (const [, hex] of derived) {
+    assert.ok(!bare.includes(hex), hex + " survives outside a token fallback");
+  }
+
+  const rule = (css, selector) => {
+    const at = css.indexOf(selector);
+    assert.ok(at !== -1, selector + " still exists");
+    return css.slice(at, css.indexOf("}", at));
+  };
+
+  assert.match(rule(theme, ".btn-secondary:hover,"), /background: var\(--ca-raised-hover, #212427\)/);
+  assert.match(rule(theme, ".grid-card.card:hover {"), /background: var\(--ca-raised-hover, #212427\)/);
+  assert.match(rule(theme, ".grid-card.card.selected,"), /background: var\(--ca-card-selected, #20211f\)/);
+  assert.match(rule(theme, ".form-control:disabled,"), /background: var\(--ca-field-disabled, #101314\)/);
+  assert.match(
+    rule(theme, "select:not([multiple]):disabled,"),
+    /background: var\(--ca-field-disabled, #101314\) var\(--ca-caret\)/,
+    "the disabled select restates the whole background, token and all"
+  );
+  assert.match(rule(settings, ".ca-tile:hover {"), /background: var\(--ca-raised-hover, #212427\)/);
+});
+
+test("a pressed tile reads as pressed, on a pointer and on a finger", () => {
+  const settings = strip(read(PLUGIN, "CarbonArcSettings.css"));
+
+  // A touch screen never hovers, so :active may not sit behind the gate.
+  const gate = "@media (hover: hover) and (pointer: fine)";
+  const gateAt = settings.indexOf(gate);
+  const gateEnd = settings.indexOf("\n}\n", gateAt);
+  assert.ok(gateAt !== -1 && gateEnd !== -1, "the tile hover gate is still there");
+  assert.ok(!settings.slice(gateAt, gateEnd).includes(":active"), "the press state is outside the hover gate");
+
+  const press = settings.match(/\.ca-tile:active \{([^}]*)\}/);
+  assert.ok(press, ".ca-tile has an :active state");
+  assert.match(press[1], /background:\s*var\(--ca-raised-hover, #212427\)/, "a pressed tile sinks onto the hover ground");
+  assert.match(press[1], /border-color:\s*var\(--ca-line-2, #3a3f43\)/, "with the brighter rim the hover state uses");
+
+  // `.ca-tile:active` is (0,2,0) and `.ca-tile--on` is (0,1,0), so a pressed
+  // selected tile needs its own rule or it would lose the signal tint.
+  const onPress = settings.match(/\.ca-tile--on:active \{([^}]*)\}/);
+  assert.ok(onPress, "the selected tile has a pressed state of its own");
+  assert.match(onPress[1], /background:\s*var\(--ca-arc-24/, "the tint deepens one step");
+  assert.match(onPress[1], /border-color:\s*var\(--ca-arc, #c2a176\)/, "and the rim goes to full signal");
+  assert.ok(
+    settings.indexOf(".ca-tile--on:active") > settings.indexOf(".ca-tile:active"),
+    "both are (0,2,0), so the selected rule has to come second to win"
+  );
+});
+
+test("the copy result is announced, not only relabelled", () => {
+  const js = read(PLUGIN, "CarbonArcSettings.js");
+  const settings = strip(read(PLUGIN, "CarbonArcSettings.css"));
+
+  // A focused button's own label is not announced when it changes, so the
+  // outcome also goes into a polite live region.
+  const region = js.match(/"span",\s*\{([^}]*)\},\s*announced\s*\)/);
+  assert.ok(region, "the login block renders an announcement span");
+  assert.match(region[1], /role: "status"/, "the region is a status");
+  assert.match(region[1], /"aria-live": "polite"/, "and does not interrupt what the reader is saying");
+  assert.match(region[1], /className: "ca-sr-only"/, "it is out of the layout, not out of the accessibility tree");
+  assert.match(js, /"ca-login__actions"/, "the region sits in the copy row");
+  assert.ok(
+    js.indexOf('"ca-login__actions"') < js.indexOf('role: "status"'),
+    "and is rendered with the button, not mounted on the click"
+  );
+
+  // Idle is silent; both outcomes are worded.
+  assert.match(js, /var announced = "";/, "an untouched block says nothing");
+  assert.match(js, /if \(copied === "ok"\) announced = "/, "success is spoken");
+  assert.match(js, /else if \(copied === "fail"\) announced = "/, "failure is spoken");
+
+  // Hidden without leaving the accessibility tree: `display: none` or
+  // `visibility: hidden` would take the announcement away with the box.
+  const hidden = settings.match(/\.ca-sr-only \{([^}]*)\}/);
+  assert.ok(hidden, ".ca-sr-only is defined in the settings sheet");
+  assert.match(hidden[1], /position: absolute/);
+  assert.match(hidden[1], /clip-path: inset\(50%\)/);
+  assert.ok(!/display:\s*none|visibility:\s*hidden/.test(hidden[1]), "it stays in the accessibility tree");
 });

@@ -354,6 +354,19 @@
     var mode = modePair[0];
     var setMode = modePair[1];
 
+    // csLib is present but the server copy could not be read or written: the
+    // page is showing the browser copy. That is not the same thing as "csLib is
+    // not installed", and it must not read as "in sync" — the tail says which
+    // copy is on screen and offers a re-read.
+    var degradedPair = useState(Store.degraded ? Store.degraded() : false);
+    var degraded = degradedPair[0];
+    var setDegraded = degradedPair[1];
+    // Bumped by Retry: a failed read is not memoized by the store, so a second
+    // load() really asks the server again.
+    var loadNoncePair = useState(0);
+    var loadNonce = loadNoncePair[0];
+    var setLoadNonce = loadNoncePair[1];
+
     var savingPair = useState(false);
     var saving = savingPair[0];
     var setSaving = savingPair[1];
@@ -403,9 +416,18 @@
     var savedRef = useRef(serialize(toDraft(initialConfig)));
     var mountedRef = useRef(true);
     // One-shot focus destination for the next committed render: { uid, action }
-    // where action is a data-row-action, or { action: "add-input" } when the
-    // list just emptied. Consumed by the focus effect below.
+    // where action is a data-row-action, { action: "add-input" } when the list
+    // just emptied, or { action: "suggest-add", domain } when a suggestion was
+    // added and its row is about to disappear. Consumed by the focus effect.
     var pendingFocusRef = useRef(null);
+    // The Clear-configuration swap: the link button and the confirm's Cancel.
+    // Focus goes to Cancel when the group opens (Enter on a destructive button
+    // then lands on "no") and back to the trigger when it closes. Without this
+    // the swap dropped focus on <body> and a keyboard user had to tab in from
+    // the top of the page.
+    var clearTriggerRef = useRef(null);
+    var clearCancelRef = useRef(null);
+    var confirmWasOpenRef = useRef(false);
 
     // Latest draft, for the scan callbacks: they outlive the render that started
     // them and must not answer "already configured" from a stale closure.
@@ -426,6 +448,7 @@
         .then(function (config) {
           if (!mountedRef.current) return;
           setMode(Store.storageMode());
+          setDegraded(Store.degraded ? Store.degraded() : false);
           // Do not clobber edits made while the async read was in flight —
           // including a flip of the page-level switch, which does not move the
           // row draft and so would slip past a rows-only comparison.
@@ -439,7 +462,7 @@
           console.error("ExternalLinkGroups settings: load failed", err);
         });
       // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, []);
+    }, [loadNonce]);
 
     /**
      * Sweep the library once and rank its domains.
@@ -772,6 +795,7 @@
           .then(function (result) {
             if (!mountedRef.current) return;
             setMode(result.mode);
+            setDegraded(Store.degraded ? Store.degraded() : false);
             if (result.ok) {
               savedRef.current = serialize(toDraft(config));
               savedHideRef.current = config.hideUrls === true;
@@ -781,8 +805,9 @@
               setMessage({ kind: "ok", text: "Saved.", where: "bar" });
               return;
             }
-            // Stash refused the write (the browser copy was kept by Store).
-            // Nothing the page treats as saved may advance: savedRef,
+            // Stash refused the write, and since 0.4.3 the store adopts
+            // nothing on a refusal: the draft on screen is the only copy.
+            // Nothing the page treats as saved may advance — savedRef,
             // savedHideRef and the user's draft stay untouched so dirty stays
             // true and the Save button stays enabled as "Retry save".
             setSaveFailed(true);
@@ -790,7 +815,7 @@
             setMessage({
               kind: "error",
               text:
-                "Stash rejected the write — this list is saved in this browser only, not on the server. Press Retry save to try again." +
+                "Stash rejected the write — nothing was saved, here or on the server. Press Retry save to try again." +
                 detail,
               where: "bar",
               code: "write",
@@ -806,8 +831,23 @@
     var onReset = useCallback(function () {
       setSaving(true);
       Store.reset()
-        .then(function () {
+        .then(function (result) {
           if (!mountedRef.current) return;
+          setMode(Store.storageMode());
+          setDegraded(Store.degraded ? Store.degraded() : false);
+          // Same rule as Save: the store only adopts a config the server
+          // accepted, so a refused clear leaves memory, the draft and the
+          // saved snapshot exactly where they were.
+          if (result && result.ok === false) {
+            setConfirming(false);
+            setMessage({
+              kind: "error",
+              text: "Stash rejected the clear — the list was not cleared on the server. Nothing was changed here either; press Clear configuration to try again.",
+              where: "tail",
+              code: "write",
+            });
+            return;
+          }
           var config = Store.get();
           savedRef.current = serialize(toDraft(config));
           savedHideRef.current = config.hideUrls === true;
@@ -928,6 +968,24 @@
       [dirty]
     );
 
+    // Focus follows the Clear-configuration confirm: to Cancel when the group
+    // opens, back to the trigger when it closes (Cancel, Esc, or a finished
+    // clear). Runs only on a change of `confirming`, never on first mount.
+    useEffect(function () {
+      if (confirming) {
+        confirmWasOpenRef.current = true;
+        if (clearCancelRef.current && typeof clearCancelRef.current.focus === "function") {
+          clearCancelRef.current.focus();
+        }
+        return;
+      }
+      if (!confirmWasOpenRef.current) return;
+      confirmWasOpenRef.current = false;
+      if (clearTriggerRef.current && typeof clearTriggerRef.current.focus === "function") {
+        clearTriggerRef.current.focus();
+      }
+    }, [confirming]);
+
     // Focus survives the reorder/removal that follows ↑/↓/✕. Rows are keyed by
     // uid and the one-shot target is looked up in the committed DOM by
     // data-row-uid — never by an array index that has already shifted.
@@ -940,6 +998,18 @@
       var target = null;
       if (pending.action === "add-input") {
         target = document.querySelector(".elg-set__add input");
+      } else if (pending.action === "suggest-add") {
+        // The suggestion that was added has left the list; its neighbour's Add
+        // button takes the caret. When nothing is left the add-domain input
+        // does (see the empty case below).
+        var suggestRows = document.querySelectorAll(".elg-set__suggest-row[data-suggest-domain]");
+        for (var s = 0; s < suggestRows.length; s += 1) {
+          if (suggestRows[s].getAttribute("data-suggest-domain") !== pending.domain) continue;
+          var suggestButton = suggestRows[s].querySelector("button");
+          if (suggestButton && !suggestButton.disabled) target = suggestButton;
+          break;
+        }
+        if (!target) target = document.querySelector(".elg-set__add input");
       } else if (pending.uid) {
         var rowNodes = document.querySelectorAll(".elg-set__rows .elg-set__row[data-row-uid]");
         for (var i = 0; i < rowNodes.length; i += 1) {
@@ -1055,11 +1125,37 @@
         "Not scanned yet — the scan reads the URL list of every performer, studio and group, and ranks the domains they point at. Nothing is written until you save.";
     }
 
+    // Adding a suggestion removes its row from the list, so the button that was
+    // just pressed is about to be gone. The caret goes to the next suggestion
+    // (or the one above it, or the add-domain input when that was the last)
+    // rather than falling to <body>.
+    var addOneSuggestion = function (domain) {
+      var at = -1;
+      for (var i = 0; i < suggestions.length; i += 1) {
+        if (suggestions[i].domain === domain) { at = i; break; }
+      }
+      var next = suggestions[at + 1] || suggestions[at - 1] || null;
+      pendingFocusRef.current = next
+        ? { action: "suggest-add", domain: next.domain }
+        : { action: "add-input" };
+      addSuggested([domain]);
+    };
+
+    var addSelectedSuggestions = function () {
+      var remaining = suggestions.filter(function (item) {
+        return selectedDomains.indexOf(item.domain) === -1;
+      });
+      pendingFocusRef.current = remaining.length
+        ? { action: "suggest-add", domain: remaining[0].domain }
+        : { action: "add-input" };
+      addSuggested(selectedDomains);
+    };
+
     var suggestionRows = suggestions.map(function (item) {
       var selected = isPicked(item.domain);
       return h(
         "li",
-        { key: item.domain, className: "elg-set__suggest-row" },
+        { key: item.domain, className: "elg-set__suggest-row", "data-suggest-domain": item.domain },
         h(
           "label",
           { className: "elg-set__check elg-set__suggest-label", title: item.sample || item.domain },
@@ -1084,7 +1180,7 @@
             className: "btn btn-sm btn-secondary",
             "aria-label": "Add " + item.domain + " to the list",
             onClick: function () {
-              addSuggested([item.domain]);
+              addOneSuggestion(item.domain);
             },
           },
           "Add"
@@ -1117,6 +1213,11 @@
       var mark = row.uid
         ? diff.marks[row.uid]
         : diff.marks[keyOf(entryOf(row))];
+      // The error message has an id of its own so the input can point at it:
+      // a row with an invalid domain announces why, not only that it is
+      // invalid. Rows share the uid the key uses, so the id stays with the row
+      // when the list is reordered.
+      var errorId = "elg-set-error-" + row.uid;
       return h(
         "li",
         {
@@ -1138,8 +1239,12 @@
             spellCheck: false,
             autoComplete: "off",
             "data-row-field": "domain",
-            "aria-label": "Domains",
+            // Every row used to answer to "Domains": a screen reader reading
+            // the field list heard the same name six times. The row number and
+            // its primary domain name the field it actually edits.
+            "aria-label": "Domains for row " + (index + 1) + (primary ? " — " + primary : ""),
             "aria-invalid": row.error ? "true" : "false",
+            "aria-describedby": row.error ? errorId : undefined,
             // The one hint that this field takes a list. It sits in the tooltip
             // rather than in the row so the table keeps one line per site.
             title: "One row can list several domains separated by “;” — they share one button, and the first domain's icon is used",
@@ -1151,7 +1256,7 @@
               onDomainBlur(index);
             },
           }),
-          row.error ? h("span", { className: "elg-set__error" }, row.error) : null
+          row.error ? h("span", { className: "elg-set__error", id: errorId }, row.error) : null
         ),
         h(
           "div",
@@ -1428,7 +1533,7 @@
                   className: "btn btn-sm btn-primary",
                   disabled: scan.status === "scanning" || selectedDomains.length === 0,
                   onClick: function () {
-                    addSuggested(selectedDomains);
+                    addSelectedSuggestions();
                   },
                 },
                 "Add selected" + (selectedDomains.length ? " (" + selectedDomains.length + ")" : "")
@@ -1482,17 +1587,53 @@
       h(
         "div",
         { className: "elg-set__tail" },
-        h(
-          "p",
-          { className: "elg-set__storage" },
-          mode === "server"
-            ? "Stored in Stash's plugin configuration (follows you across browsers)."
-            : "CommunityScriptsUILibrary is not installed, so this is stored in this browser's localStorage only."
-        ),
+        degraded
+          ? h(
+              "div",
+              { className: "elg-set__storage elg-set__storage--degraded", role: "status" },
+              h(
+                "span",
+                null,
+                "Stash's plugin configuration could not be reached, so the copy saved in this browser is on screen — it may be out of date."
+              ),
+              h(
+                "button",
+                {
+                  type: "button",
+                  className: "elg-set__link",
+                  onClick: function () {
+                    setLoadNonce(function (n) {
+                      return n + 1;
+                    });
+                  },
+                },
+                "Retry reading the server copy"
+              )
+            )
+          : h(
+              "p",
+              { className: "elg-set__storage" },
+              mode === "server"
+                ? "Stored in Stash's plugin configuration (follows you across browsers)."
+                : "CommunityScriptsUILibrary is not installed, so this is stored in this browser's localStorage only."
+            ),
         confirming
           ? h(
               "div",
-              { className: "elg-set__confirm", role: "group", "aria-label": "Confirm clearing the configuration" },
+              {
+                className: "elg-set__confirm",
+                role: "group",
+                "aria-label": "Confirm clearing the configuration",
+                // Esc backs out of a destructive confirm, the way it does in a
+                // dialog: the group is small and inline, but the key is the one
+                // everyone tries first.
+                onKeyDown: function (event) {
+                  if (event.key === "Escape") {
+                    event.stopPropagation();
+                    setConfirming(false);
+                  }
+                },
+              },
               h("span", { className: "elg-set__confirmText" }, "Clear every domain?"),
               h(
                 "button",
@@ -1504,6 +1645,7 @@
                 {
                   type: "button",
                   className: "btn btn-sm btn-secondary",
+                  ref: clearCancelRef,
                   onClick: function () {
                     setConfirming(false);
                   },
@@ -1516,6 +1658,7 @@
               {
                 type: "button",
                 className: "elg-set__link",
+                ref: clearTriggerRef,
                 onClick: function () {
                   setMessage(null);
                   setConfirming(true);

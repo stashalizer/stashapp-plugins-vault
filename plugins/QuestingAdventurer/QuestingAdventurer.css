@@ -7,9 +7,10 @@
      Three devices do that work together: a tinted near-black base, a hairline
      border + outer shadow so the panel edge reads against any frame, and a
      subtle text-shadow on top of an optional backdrop blur.
-   - Hierarchy is carried by one repeated device: a 10px uppercase micro-label
-     ("TRIGGERS", "QUEST LOG", "MANUAL SELECTION") over 13px content. Do not
-     introduce a second heading style.
+   - Hierarchy is carried by one repeated device: an 11px uppercase micro-label
+     ("TRIGGERS", "QUEST LOG", "MANUAL SELECTION") over 12-13px content. Do not
+     introduce a second heading style. Nothing here goes below 11px (the
+     micro-label floor), and the body copy sits at 12px or more.
    - All surfaces, radii and text colours derive from the tokens declared on
      .questing-adventurer-panel. Re-tinting the panel is a token edit, not a
      selector-by-selector hunt.
@@ -35,13 +36,25 @@
   right: 8px;
   z-index: 10;
   pointer-events: auto;
-  max-width: 360px;
-  /* Let the panel grow to fit all content (active triggers + their attached
-     moves). overflow-y: auto is kept as a safety net for extremely tall
-     content that would overflow the viewport — the user can scroll the panel
-     itself in that edge case. */
-  max-height: none;
+  /* Size: the panel grows to fit its content inside these bounds, and any edge
+     can be dragged to resize within them (startEdgeResize writes inline
+     top/right/width/height, which win over these). 360px was the old fixed
+     width; 240-800px is the range the resize gesture keeps to, and 90vh the
+     most it can take of the viewport. */
+  min-width: 240px;
+  max-width: 800px;
+  min-height: 80px;
+  max-height: 90vh;
+  /* Vertical scroll only: tall content scrolls inside the panel, the
+     horizontal axis never does — the width is the one the user dragged.
+     (An `overflow: auto` in a second block used to make both axes scrollable,
+     which handed out a horizontal scrollbar for a long trigger name.) */
+  overflow-x: hidden;
   overflow-y: auto;
+  /* The panel is a size container so row text can scale with cqi against the
+     box the user dragged. The collapsed override below resets this to normal,
+     because containment would stop the chip shrinking to its content. */
+  container-type: inline-size;
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
@@ -51,6 +64,9 @@
      darks are not pure #000 (they read as a hole punched in the frame). */
   --qa-accent: #93b8e0;
   --qa-accent-soft: rgba(147, 184, 224, 0.55);
+  /* The keyboard focus ring: solid 2px of the accent, following Carbon Arc's
+     signal when the theme is installed. */
+  --qa-focus: var(--ca-arc, var(--qa-accent));
   --qa-accent-tint: rgba(147, 184, 224, 0.14);
   --qa-accent-wash: rgba(147, 184, 224, 0.07);
   --qa-line: rgba(255, 255, 255, 0.11);
@@ -112,6 +128,17 @@
   outline: none;
 }
 
+/* One focus ring for every control in the panel: 2px of the accent, 2px out.
+   The chip, the opacity button and the drag handle used to draw a 1px 55 %
+   ghost of it, and the opacity slider, the trigger picker, the footer fields
+   and the edit input removed the ring altogether — a keyboard user could not
+   see where they were. Unconditional: :focus-visible is already the
+   keyboard-only pseudo-class, and a field always matches it. */
+.questing-adventurer-panel :focus-visible {
+  outline: 2px solid var(--qa-focus);
+  outline-offset: 2px;
+}
+
 /* Override video.js's vjs-user-inactive class so the overlay isn't faded
    when the user is idle in fullscreen mode. By default vjs-user-inactive
    only fades the control bar, but we set this explicitly to be safe. */
@@ -154,11 +181,6 @@
   align-items: center;
   gap: 6px;
   touch-action: none;
-}
-
-.questing-adventurer-panel__chip:focus-visible {
-  outline: 1px solid var(--qa-accent-soft);
-  outline-offset: 2px;
 }
 
 .questing-adventurer-panel__chip-icon {
@@ -219,7 +241,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 700;
   line-height: 1;
   letter-spacing: 0.12em;
@@ -238,7 +260,7 @@
   border-radius: 999px;
   background: var(--qa-accent-tint);
   color: var(--qa-accent);
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
   letter-spacing: 0;
@@ -257,19 +279,13 @@
   color: var(--qa-text-2);
   cursor: pointer;
   font: inherit;
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 600;
   letter-spacing: 0.02em;
   line-height: 1;
   transition: background-color var(--qa-fast) var(--qa-ease),
     border-color var(--qa-fast) var(--qa-ease), color var(--qa-fast) var(--qa-ease);
   touch-action: auto;
-}
-
-.questing-adventurer-panel__header button:hover:not([disabled]) {
-  background: var(--qa-surface-hover);
-  border-color: var(--qa-line);
-  color: var(--qa-text);
 }
 
 .questing-adventurer-panel__header button[disabled] {
@@ -309,10 +325,6 @@
   color: var(--qa-text-3);
 }
 
-.questing-adventurer-panel__header .questing-adventurer-panel__close-button:hover {
-  color: var(--qa-text);
-}
-
 /* --- Header actions: Penalty / Reward / opacity -------------------------- */
 
 /* These variant rules are written with the __header prefix on purpose: the
@@ -325,18 +337,6 @@
   background: var(--qa-surface);
 }
 
-.questing-adventurer-panel__header .questing-adventurer-panel__penalty-button:not([disabled]):hover {
-  color: var(--qa-warn);
-  border-color: rgba(242, 201, 123, 0.45);
-  background: rgba(242, 201, 123, 0.14);
-}
-
-.questing-adventurer-panel__header .questing-adventurer-panel__reward-button:not([disabled]):hover {
-  color: var(--qa-ok);
-  border-color: rgba(143, 224, 160, 0.40);
-  background: rgba(143, 224, 160, 0.13);
-}
-
 .questing-adventurer-panel__opacity-control {
   position: relative;
   display: inline-flex;
@@ -346,11 +346,6 @@
 .questing-adventurer-panel__header .questing-adventurer-panel__opacity-button {
   font-size: 13px;
   color: var(--qa-text-3);
-}
-
-.questing-adventurer-panel__opacity-button:focus-visible {
-  outline: 1px solid var(--qa-accent-soft);
-  outline-offset: 2px;
 }
 
 .questing-adventurer-panel__opacity-slider {
@@ -366,16 +361,10 @@
   transition: width 0.18s var(--qa-ease), opacity 0.18s var(--qa-ease),
     margin-left 0.18s var(--qa-ease);
 }
-
-.questing-adventurer-panel__opacity-control:hover .questing-adventurer-panel__opacity-slider,
 .questing-adventurer-panel__opacity-control:focus-within .questing-adventurer-panel__opacity-slider {
   width: 76px;
   opacity: 1;
   margin-left: 6px;
-}
-
-.questing-adventurer-panel__opacity-slider:focus-visible {
-  outline: none;
 }
 
 .questing-adventurer-panel__opacity-slider::-webkit-slider-runnable-track {
@@ -411,10 +400,6 @@
   border-radius: 50%;
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.55);
   cursor: pointer;
-}
-
-.questing-adventurer-panel__opacity-slider:hover::-webkit-slider-thumb {
-  transform: scale(1.15);
 }
 
 /* --- Active trigger list ------------------------------------------------- */
@@ -456,12 +441,6 @@
   margin-top: 0;
 }
 
-.questing-adventurer-panel__trigger:hover {
-  border-color: rgba(147, 184, 224, 0.34);
-  background:
-    linear-gradient(180deg, rgba(147, 184, 224, 0.22), rgba(147, 184, 224, 0.13));
-}
-
 .questing-adventurer-panel__trigger-name {
   flex: 1 1 auto;
   min-width: 0;
@@ -485,10 +464,26 @@
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.04);
   color: var(--qa-text-3);
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   letter-spacing: 0.04em;
+}
+
+/* A trigger that cannot fire (deactivated from its own ×, or left with no
+   moves after a detach): a word next to the name instead of a row that looks
+   exactly like a working one. Colour is the same text tier as the run count —
+   the name itself is not dimmed, so the 4.5:1 floor at MIN_OPACITY holds. */
+.questing-adventurer-panel__trigger-state {
+  flex: 0 0 auto;
+  padding: 1px 5px;
+  border: 1px solid var(--qa-line-soft);
+  border-radius: 999px;
+  color: var(--qa-text-3);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
 }
 
 /* Move rows are subordinate: no fill, a 1px rail instead of a border box, and
@@ -516,10 +511,6 @@
   border-left: 1px solid rgba(255, 255, 255, 0.20);
 }
 
-.questing-adventurer-panel__move:hover {
-  background-color: rgba(255, 255, 255, 0.07);
-}
-
 .questing-adventurer-panel__move-text {
   flex: 1 1 auto;
   min-width: 0;
@@ -530,10 +521,6 @@
   cursor: pointer;
   border-radius: 3px;
   word-break: break-word;
-}
-
-.questing-adventurer-panel__move:hover .questing-adventurer-panel__move-text {
-  color: var(--qa-text);
 }
 
 /* Row controls: quiet until the row is hovered, then fully opaque. They stay
@@ -547,9 +534,6 @@
   opacity: 0.65;
   transition: opacity var(--qa-fast) var(--qa-ease);
 }
-
-.questing-adventurer-panel__trigger:hover .questing-adventurer-panel__controls,
-.questing-adventurer-panel__move:hover .questing-adventurer-panel__controls,
 .questing-adventurer-panel__controls:focus-within {
   opacity: 1;
 }
@@ -576,29 +560,9 @@
     color var(--qa-fast) var(--qa-ease), border-color var(--qa-fast) var(--qa-ease);
 }
 
-.questing-adventurer-panel__controls button:hover:not([disabled]) {
-  background: var(--qa-surface-hover);
-  border-color: var(--qa-line);
-  color: var(--qa-text);
-}
-
 .questing-adventurer-panel__controls button[disabled] {
   opacity: 0.4;
   cursor: not-allowed;
-}
-
-.questing-adventurer-panel__controls button[data-action="add-move-into"]:hover:not([disabled]) {
-  color: var(--qa-accent);
-  border-color: rgba(147, 184, 224, 0.35);
-  background: var(--qa-accent-tint);
-}
-
-.questing-adventurer-panel__controls button[data-action="delete-trigger"]:hover,
-.questing-adventurer-panel__controls button[data-action="delete-move"]:hover,
-.questing-adventurer-panel__controls button[data-action="deactivate-trigger"]:hover {
-  color: var(--qa-danger);
-  border-color: rgba(255, 157, 157, 0.35);
-  background: rgba(255, 90, 90, 0.16);
 }
 
 /* --- Drag affordances ---------------------------------------------------- */
@@ -627,23 +591,10 @@
   transition: opacity var(--qa-fast) var(--qa-ease),
     background-color var(--qa-fast) var(--qa-ease), color var(--qa-fast) var(--qa-ease);
 }
-
-.questing-adventurer-panel__trigger:hover .questing-adventurer-panel__drag-handle,
-.questing-adventurer-panel__move:hover .questing-adventurer-panel__drag-handle {
-  opacity: 0.85;
-  color: var(--qa-text-2);
-}
-
-.questing-adventurer-panel__drag-handle:hover,
 .questing-adventurer-panel__drag-handle:focus-visible {
   opacity: 1;
   color: var(--qa-text);
   background: var(--qa-surface-hover);
-}
-
-.questing-adventurer-panel__drag-handle:focus-visible {
-  outline: 1px solid var(--qa-accent-soft);
-  outline-offset: 1px;
 }
 
 .questing-adventurer-panel__drag-handle:active {
@@ -709,8 +660,9 @@
    radius and border before. */
 
 .questing-adventurer-panel__controls .questing-adventurer-panel__complete-button {
-  width: clamp(22px, 4.2cqi, 26px);
-  height: clamp(22px, 4.2cqi, 26px);
+  /* 24px floor: the tick is the most-pressed control in the panel. */
+  width: clamp(24px, 4.6cqi, 28px);
+  height: clamp(24px, 4.6cqi, 28px);
   padding: 0;
   border: 1px solid rgba(255, 255, 255, 0.38);
   border-radius: 50%;
@@ -723,16 +675,11 @@
     border-color var(--qa-fast) var(--qa-ease), color var(--qa-fast) var(--qa-ease);
 }
 
-.questing-adventurer-panel__controls .questing-adventurer-panel__complete-button:hover:not([disabled]) {
-  border-color: rgba(143, 224, 160, 0.7);
-  background: rgba(143, 224, 160, 0.14);
-}
-
 .questing-adventurer-panel__controls .questing-adventurer-panel__complete-button--done {
   border-color: rgba(143, 224, 160, 0.55);
   background: rgba(143, 224, 160, 0.16);
   color: var(--qa-ok);
-  font-size: 10px;
+  font-size: 12px;
   /* Undo is a click, not a disabled state: clicking a tick retracts that
      completion for the current run (the log keeps both events). */
   cursor: pointer;
@@ -764,7 +711,7 @@
   border-radius: var(--qa-r-card);
   background: rgba(255, 255, 255, 0.035);
   color: var(--qa-text);
-  font-size: 11.5px;
+  font-size: 12px;
 }
 
 .questing-adventurer-panel__quest-log-header {
@@ -773,7 +720,7 @@
   justify-content: space-between;
   gap: 8px;
   margin-bottom: 6px;
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 700;
   letter-spacing: 0.12em;
   text-transform: uppercase;
@@ -789,19 +736,13 @@
   color: var(--qa-text-2);
   cursor: pointer;
   font: inherit;
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.06em;
   line-height: 1;
   text-transform: uppercase;
   transition: background-color var(--qa-fast) var(--qa-ease),
     border-color var(--qa-fast) var(--qa-ease), color var(--qa-fast) var(--qa-ease);
-}
-
-.questing-adventurer-panel__quest-log-end:hover {
-  background: var(--qa-surface-hover);
-  border-color: var(--qa-line);
-  color: var(--qa-text);
 }
 
 /* Metrics read as label-over-value pairs instead of one sentence, so the
@@ -820,7 +761,7 @@
 }
 
 .questing-adventurer-panel__quest-log-label {
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.08em;
   text-transform: uppercase;
@@ -841,7 +782,7 @@
 
 .questing-adventurer-panel__quest-log-current {
   margin-top: 4px;
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--qa-text-2);
 }
 
@@ -853,7 +794,7 @@
 
 .questing-adventurer-panel__quest-log-row {
   margin-top: 2px;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--qa-text-3);
   font-variant-numeric: tabular-nums;
 }
@@ -879,7 +820,7 @@
 
 .questing-adventurer-panel__library-header {
   margin-bottom: 4px;
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 700;
   letter-spacing: 0.12em;
   text-transform: uppercase;
@@ -891,7 +832,7 @@
   margin: 6px 0 2px;
   padding-bottom: 3px;
   border-bottom: 1px solid var(--qa-line-soft);
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.08em;
   text-transform: uppercase;
@@ -909,10 +850,6 @@
   transition: background-color var(--qa-fast) var(--qa-ease);
 }
 
-.questing-adventurer-panel__library-item:hover {
-  background: rgba(255, 255, 255, 0.06);
-}
-
 .questing-adventurer-panel__library-item-text {
   flex: 1 1 auto;
   min-width: 0;
@@ -922,7 +859,7 @@
 }
 
 .questing-adventurer-panel__library-item-meta {
-  font-size: 10.5px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
   color: var(--qa-text-3);
 }
@@ -947,12 +884,6 @@
     border-color var(--qa-fast) var(--qa-ease), color var(--qa-fast) var(--qa-ease);
 }
 
-.questing-adventurer-panel__library-item button:hover {
-  border-color: rgba(143, 224, 160, 0.35);
-  background: rgba(143, 224, 160, 0.14);
-  color: var(--qa-ok);
-}
-
 /* Trigger picker for the "Attach Move" subsection. Native <select> (kept
    native on purpose — the platform popup is the accessible one) styled to
    match the panel rather than the app's default form controls. */
@@ -960,7 +891,7 @@
   flex: 1 1 0;
   min-width: 0;
   max-width: 58%;
-  height: 22px;
+  height: 24px;
   padding: 0 4px;
   border: 1px solid var(--qa-line);
   border-radius: 5px;
@@ -968,17 +899,11 @@
   color: var(--qa-text);
   cursor: pointer;
   font: inherit;
-  font-size: 11.5px;
-}
-
-.questing-adventurer-panel__library-trigger-picker:hover {
-  border-color: rgba(147, 184, 224, 0.45);
+  font-size: 12px;
 }
 
 .questing-adventurer-panel__library-trigger-picker:focus-visible {
-  outline: none;
   border-color: var(--qa-accent-soft);
-  box-shadow: 0 0 0 3px rgba(147, 184, 224, 0.16);
 }
 
 .questing-adventurer-panel__library-trigger-picker option {
@@ -993,7 +918,7 @@
 
 .questing-adventurer-panel__library-empty {
   padding: 4px 0;
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 1.5;
   color: var(--qa-text-3);
 }
@@ -1032,13 +957,6 @@
   line-height: 1;
   transition: background-color var(--qa-fast) var(--qa-ease),
     border-color var(--qa-fast) var(--qa-ease), color var(--qa-fast) var(--qa-ease);
-}
-
-.questing-adventurer-panel__add-toggle-button:hover,
-.questing-adventurer-panel__manual-toggle-button:hover {
-  background: var(--qa-surface-hover);
-  border-color: rgba(255, 255, 255, 0.18);
-  color: var(--qa-text);
 }
 
 .questing-adventurer-panel__add-toggle-button[aria-expanded="true"],
@@ -1087,14 +1005,8 @@
   color: var(--qa-text-3);
 }
 
-.questing-adventurer-panel__footer input:hover {
-  border-color: rgba(255, 255, 255, 0.18);
-}
-
 .questing-adventurer-panel__footer input:focus {
-  outline: none;
   border-color: var(--qa-accent-soft);
-  box-shadow: 0 0 0 3px rgba(147, 184, 224, 0.16);
 }
 
 .questing-adventurer-panel__footer button {
@@ -1116,15 +1028,8 @@
     border-color var(--qa-fast) var(--qa-ease);
 }
 
-.questing-adventurer-panel__footer button:hover:not([disabled]) {
-  background: rgba(255, 255, 255, 0.13);
-  border-color: rgba(255, 255, 255, 0.18);
-}
-
 .questing-adventurer-panel__footer button:focus-visible {
-  outline: none;
   border-color: var(--qa-accent-soft);
-  box-shadow: 0 0 0 3px rgba(147, 184, 224, 0.16);
 }
 
 .questing-adventurer-panel__footer button[disabled] {
@@ -1148,8 +1053,7 @@
 }
 
 .questing-adventurer-panel__edit-input:focus {
-  outline: none;
-  box-shadow: 0 0 0 3px rgba(147, 184, 224, 0.16);
+  border-color: var(--qa-focus);
 }
 
 /* --- Scene marker prompt ------------------------------------------------ */
@@ -1178,7 +1082,7 @@
 /* Only the fixed word "Prompt" is set as a micro-label — marker titles can be
    long and reading them in caps is tiring. */
 .questing-adventurer-panel__prompt-label {
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 700;
   letter-spacing: 0.12em;
   text-transform: uppercase;
@@ -1214,16 +1118,11 @@
   color: var(--qa-text-2);
   cursor: pointer;
   font: inherit;
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 600;
   letter-spacing: 0.02em;
   transition: background-color var(--qa-fast) var(--qa-ease),
     border-color var(--qa-fast) var(--qa-ease), color var(--qa-fast) var(--qa-ease);
-}
-
-.questing-adventurer-panel__prompt-actions button:hover {
-  background: rgba(255, 255, 255, 0.10);
-  color: var(--qa-text);
 }
 
 /* Accept is the only filled button in the overlay — it is the one decision
@@ -1232,12 +1131,6 @@
   border-color: rgba(242, 201, 123, 0.55);
   background: rgba(242, 201, 123, 0.18);
   color: #ffdca2;
-}
-
-.questing-adventurer-panel__prompt-actions button[data-action="accept-marker-prompt"]:hover {
-  border-color: rgba(242, 201, 123, 0.8);
-  background: rgba(242, 201, 123, 0.28);
-  color: #fff1d4;
 }
 
 /* --- Manual resize ----------------------------------------------------- */
@@ -1250,14 +1143,9 @@
    destroyed by the first render. The strips are re-created after each render
    by syncResizeHandles() and exist only for the resize cursor and the hover
    highlight. The native CSS resize handle is not used. min/max sizes keep the
-   panel from being collapsed to nothing or expanded off-screen. */
-.questing-adventurer-panel {
-  overflow: auto;
-  min-width: 240px;
-  min-height: 80px;
-  max-width: 800px;
-  max-height: 90vh;
-}
+   panel from being collapsed to nothing or expanded off-screen. The bounds,
+   the scroll axis and the container type are declared once, in the base
+   .questing-adventurer-panel block at the top of this file. */
 
 /* Edge resize handles — 4px-wide transparent strips along each edge of the
    panel. Decorative only: the cursor is set per-edge (ns-resize for
@@ -1273,8 +1161,6 @@
   /* No background — the strip is invisible until the user hovers. The cursor
      alone signals the edge is grabbable. */
 }
-
-.questing-adventurer-panel__resize-handle:hover,
 .questing-adventurer-panel__resize-handle:active {
   background: rgba(147, 184, 224, 0.30);
 }
@@ -1315,10 +1201,9 @@
    style themselves based on the panel's actual width. Row text uses cqi units
    (1% of the container inline size) inside clamp() so it scales with the
    box the user dragged, with a 13px floor for legibility and a 15px ceiling
-   so a wide panel doesn't turn into a poster. */
-.questing-adventurer-panel {
-  container-type: inline-size;
-}
+   so a wide panel doesn't turn into a poster. `container-type: inline-size`
+   is declared in the base block at the top; the collapsed override (below)
+   resets it to normal so the chip can shrink to its content. */
 
 /* Narrow panel: drop the header label before anything else gives way, so
    Penalty / Reward / opacity / close never crowd or wrap. */
@@ -1346,7 +1231,8 @@
 
   .questing-adventurer-panel__header button {
     padding: 0 6px;
-    font-size: 11px;
+    /* 12px is the floor: the narrow panel takes padding out, not legibility. */
+    font-size: 12px;
   }
 
   .questing-adventurer-panel__quest-log,
@@ -1370,7 +1256,7 @@
 
   .questing-adventurer-panel__header button {
     padding: 0 9px;
-    font-size: 12px;
+    font-size: 13px;
   }
 }
 
@@ -1420,9 +1306,11 @@
     opacity: 0.8;
   }
 
+  /* A coarse pointer gets a full 32px target on every control; the complete
+     button used to be pinned at 22px here while everything else grew. */
   .questing-adventurer-panel__complete-button {
-    width: 22px;
-    height: 22px;
+    width: 32px;
+    height: 32px;
   }
 
   .questing-adventurer-panel__footer input {
@@ -1474,5 +1362,149 @@
   .questing-adventurer-panel *::after {
     transition-duration: 0.01ms !important;
     animation-duration: 0.01ms !important;
+  }
+}
+/* --- Hover states -------------------------------------------------------
+   Gated: a touch screen keeps :hover stuck on whatever was tapped last, and
+   a coarse pointer gets nothing from it. These apply only where a real
+   hover exists — the keyboard path is the :focus-visible ring above. */
+@media (hover: hover) and (pointer: fine) {
+  .questing-adventurer-panel__header button:hover:not([disabled]) {
+    background: var(--qa-surface-hover);
+    border-color: var(--qa-line);
+    color: var(--qa-text);
+  }
+
+  .questing-adventurer-panel__header .questing-adventurer-panel__close-button:hover {
+    color: var(--qa-text);
+  }
+
+  .questing-adventurer-panel__header .questing-adventurer-panel__penalty-button:not([disabled]):hover {
+    color: var(--qa-warn);
+    border-color: rgba(242, 201, 123, 0.45);
+    background: rgba(242, 201, 123, 0.14);
+  }
+
+  .questing-adventurer-panel__header .questing-adventurer-panel__reward-button:not([disabled]):hover {
+    color: var(--qa-ok);
+    border-color: rgba(143, 224, 160, 0.40);
+    background: rgba(143, 224, 160, 0.13);
+  }
+
+  .questing-adventurer-panel__opacity-control:hover .questing-adventurer-panel__opacity-slider {
+    width: 76px;
+    opacity: 1;
+    margin-left: 6px;
+  }
+
+  .questing-adventurer-panel__opacity-slider:hover::-webkit-slider-thumb {
+    transform: scale(1.15);
+  }
+
+  .questing-adventurer-panel__trigger:hover {
+    border-color: rgba(147, 184, 224, 0.34);
+    background:
+      linear-gradient(180deg, rgba(147, 184, 224, 0.22), rgba(147, 184, 224, 0.13));
+  }
+
+  .questing-adventurer-panel__move:hover {
+    background-color: rgba(255, 255, 255, 0.07);
+  }
+
+  .questing-adventurer-panel__move:hover .questing-adventurer-panel__move-text {
+    color: var(--qa-text);
+  }
+
+  .questing-adventurer-panel__trigger:hover .questing-adventurer-panel__controls,
+  .questing-adventurer-panel__move:hover .questing-adventurer-panel__controls {
+    opacity: 1;
+  }
+
+  .questing-adventurer-panel__controls button:hover:not([disabled]) {
+    background: var(--qa-surface-hover);
+    border-color: var(--qa-line);
+    color: var(--qa-text);
+  }
+
+  .questing-adventurer-panel__controls button[data-action="add-move-into"]:hover:not([disabled]) {
+    color: var(--qa-accent);
+    border-color: rgba(147, 184, 224, 0.35);
+    background: var(--qa-accent-tint);
+  }
+
+  .questing-adventurer-panel__controls button[data-action="delete-trigger"]:hover,
+  .questing-adventurer-panel__controls button[data-action="detach-move"]:hover,
+  .questing-adventurer-panel__controls button[data-action="deactivate-trigger"]:hover {
+    color: var(--qa-danger);
+    border-color: rgba(255, 157, 157, 0.35);
+    background: rgba(255, 90, 90, 0.16);
+  }
+
+  .questing-adventurer-panel__trigger:hover .questing-adventurer-panel__drag-handle,
+  .questing-adventurer-panel__move:hover .questing-adventurer-panel__drag-handle {
+    opacity: 0.85;
+    color: var(--qa-text-2);
+  }
+
+  .questing-adventurer-panel__drag-handle:hover {
+    opacity: 1;
+    color: var(--qa-text);
+    background: var(--qa-surface-hover);
+  }
+
+  .questing-adventurer-panel__controls .questing-adventurer-panel__complete-button:hover:not([disabled]) {
+    border-color: rgba(143, 224, 160, 0.7);
+    background: rgba(143, 224, 160, 0.14);
+  }
+
+  .questing-adventurer-panel__quest-log-end:hover {
+    background: var(--qa-surface-hover);
+    border-color: var(--qa-line);
+    color: var(--qa-text);
+  }
+
+  .questing-adventurer-panel__library-item:hover {
+    background: rgba(255, 255, 255, 0.06);
+  }
+
+  .questing-adventurer-panel__library-item button:hover {
+    border-color: rgba(143, 224, 160, 0.35);
+    background: rgba(143, 224, 160, 0.14);
+    color: var(--qa-ok);
+  }
+
+  .questing-adventurer-panel__library-trigger-picker:hover {
+    border-color: rgba(147, 184, 224, 0.45);
+  }
+
+  .questing-adventurer-panel__add-toggle-button:hover,
+  .questing-adventurer-panel__manual-toggle-button:hover {
+    background: var(--qa-surface-hover);
+    border-color: rgba(255, 255, 255, 0.18);
+    color: var(--qa-text);
+  }
+
+  .questing-adventurer-panel__footer input:hover {
+    border-color: rgba(255, 255, 255, 0.18);
+  }
+
+  .questing-adventurer-panel__footer button:hover:not([disabled]) {
+    background: rgba(255, 255, 255, 0.13);
+    border-color: rgba(255, 255, 255, 0.18);
+  }
+
+  .questing-adventurer-panel__prompt-actions button:hover {
+    background: rgba(255, 255, 255, 0.10);
+    color: var(--qa-text);
+  }
+
+  .questing-adventurer-panel__prompt-actions button[data-action="accept-marker-prompt"]:hover {
+    border-color: rgba(242, 201, 123, 0.8);
+    background: rgba(242, 201, 123, 0.28);
+    color: #fff1d4;
+  }
+
+  .questing-adventurer-panel__resize-handle:hover {
+    background: rgba(147, 184, 224, 0.30);
   }
 }

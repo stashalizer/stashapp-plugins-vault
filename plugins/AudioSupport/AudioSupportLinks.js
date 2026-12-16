@@ -142,16 +142,49 @@
 
   // ── Data layer ────────────────────────────────────────────────────────
 
-  function queryScene(sceneId) {
-    return apolloClient
+  // A scene page mounts two components that both want the same scene: the tab
+  // label (for the count) and the pane (for the list). Each used to issue its
+  // own `findScene`, so opening the tab cost two identical requests. One short
+  // cache covers both, and a write drops the entry so the next read is fresh —
+  // this is our own lifetime, not Apollo's: the query still runs `no-cache`.
+  var SCENE_CACHE_MS = 15000;
+  var sceneCache = {};
+
+  function forgetScene(sceneId) {
+    delete sceneCache[String(sceneId)];
+  }
+
+  function queryScene(sceneId, fresh) {
+    var key = String(sceneId);
+    var now = Date.now();
+    var hit = sceneCache[key];
+    if (!fresh && hit && now - hit.at < SCENE_CACHE_MS) {
+      return hit.promise;
+    }
+    var promise = apolloClient
       .query({
         query: SCENE_QUERY,
-        variables: { id: String(sceneId) },
+        variables: { id: key },
         fetchPolicy: "no-cache",
       })
       .then(function (res) {
         return (res && res.data && res.data.findScene) || null;
       });
+    sceneCache[key] = { at: now, promise: promise };
+    // The map is keyed by scene id, and a long session walks a lot of scenes:
+    // drop anything past the window so it cannot grow for the life of the tab.
+    for (var cachedKey in sceneCache) {
+      if (Object.prototype.hasOwnProperty.call(sceneCache, cachedKey) && now - sceneCache[cachedKey].at >= SCENE_CACHE_MS) {
+        delete sceneCache[cachedKey];
+      }
+    }
+    // A failed read must not be cached: the next caller has to try again. The
+    // handler returns nothing, so this derived promise never rejects and the
+    // caller still gets the rejection from `promise`.
+    promise.then(null, function () {
+      forgetScene(key);
+    });
+    return promise;
   }
 
   function queryScenes(sceneFilter, filter) {
@@ -170,28 +203,63 @@
       });
   }
 
-  // Ids arrive from parseLinkKey, which only ever returns digit strings, so
-  // inlining them into the query text is safe.
+  // findScene has no "in" form, so a list of linked scenes is fetched as
+  // aliased fields in one request per chunk - with the ids as variables.
+  //
+  // The ids used to be concatenated into the query text. They are digit strings
+  // from parseLinkKey today, so that was safe, but it was the only place in
+  // this plugin that put external data into a GraphQL document: a future caller
+  // that skipped the validator would have turned it into an injection. With
+  // `$id0…` the document is a constant template and the ids are values.
   function buildScenesByIdsQuery(ids) {
     var fields = ids
-      .map(function (id, index) {
-        return 's' + index + ': findScene(id: "' + id + '") { ' + SCENE_FIELDS + " }";
+      .map(function (_id, index) {
+        return "s" + index + ": findScene(id: $id" + index + ") { " + SCENE_FIELDS + " }";
       })
       .join(" ");
-    return "query AudioSupportLinksByIds { " + fields + " }";
+    var definitions = ids
+      .map(function (_id, index) {
+        return "$id" + index + ": ID!";
+      })
+      .join(", ");
+    return "query AudioSupportLinksByIds(" + definitions + ") { " + fields + " }";
+  }
+
+  function scenesByIdsVariables(ids) {
+    var variables = {};
+    for (var i = 0; i < ids.length; i += 1) {
+      variables["id" + i] = String(ids[i]);
+    }
+    return variables;
+  }
+
+  // Canonical scene ids only, the same rule parseLinkKey enforces: a value that
+  // is not a positive integer cannot name a scene, so it is dropped before it
+  // reaches a query at all.
+  function canonicalId(value) {
+    var id = String(value == null ? "" : value);
+    return /^[1-9][0-9]*$/.test(id) ? id : null;
   }
 
   function fetchScenesByIds(ids) {
     if (!ids || !ids.length) return Promise.resolve([]);
+    var wanted = [];
+    for (var w = 0; w < ids.length; w += 1) {
+      var id = canonicalId(ids[w]);
+      if (id !== null) wanted.push(id);
+    }
+    if (!wanted.length) return Promise.resolve([]);
+
     var chunks = [];
-    for (var i = 0; i < ids.length; i += ID_CHUNK_SIZE) {
-      chunks.push(ids.slice(i, i + ID_CHUNK_SIZE));
+    for (var i = 0; i < wanted.length; i += ID_CHUNK_SIZE) {
+      chunks.push(wanted.slice(i, i + ID_CHUNK_SIZE));
     }
     return Promise.all(
       chunks.map(function (chunk) {
         return apolloClient
           .query({
             query: gql(buildScenesByIdsQuery(chunk)),
+            variables: scenesByIdsVariables(chunk),
             fetchPolicy: "no-cache",
           })
           .then(function (res) {
@@ -234,33 +302,87 @@
     return file ? shared.formatDuration(file.duration) : "";
   }
 
+  // Where the caret goes when a row disappears. A write replaces the row that
+  // owns the focused button, and focus dropped on <body> makes a keyboard user
+  // tab in from the top of the page to reach the next row.
+  var SEARCH_INPUT_ID = "audio-support-links-search";
+
+  function unlinkId(rowId) { return "audio-support-links-unlink-" + rowId; }
+  function confirmUnlinkId(rowId) { return "audio-support-links-confirm-" + rowId; }
+  function linkId(rowId) { return "audio-support-links-link-" + rowId; }
+
+  function focusById(id) {
+    if (typeof document === "undefined" || !document || typeof document.getElementById !== "function") return false;
+    var node = id && document.getElementById(id);
+    if (!node || typeof node.focus !== "function") return false;
+    node.focus();
+    return true;
+  }
+
   function LinkedRow(props) {
     var row = props.row;
     var label = sceneLabel(row);
     var duration = sceneDuration(row);
+    var id = String(row.id);
+
+    // The accessible name carries the scene id as well as the name: two files
+    // called "01" in different folders are two rows with the same label.
+    var name = (shared.getSceneDisplayName(row) || "Untitled") + " (scene " + id + ")";
+
     return h(
       "li",
-      { className: "audio-support-links__row" },
+      { className: "audio-support-links__row", onKeyDown: props.onKeyDown },
       h(
         Link,
-        { to: "/scenes/" + row.id, className: "audio-support-links__name", title: label },
+        { to: "/scenes/" + id, className: "audio-support-links__name", title: label },
         label
       ),
       duration
         ? h("span", { className: "audio-support-links__meta" }, duration)
         : null,
-      h(
-        Button,
-        {
-          variant: "danger",
-          size: "sm",
-          className: "audio-support-links__action",
-          disabled: props.busy,
-          "aria-label": "Unlink " + label,
-          onClick: props.onUnlink,
-        },
-        props.busy ? "Working\u2026" : "Unlink"
-      )
+      props.confirming
+        ? h(
+            React.Fragment,
+            null,
+            h(
+              Button,
+              {
+                id: confirmUnlinkId(id),
+                variant: "danger",
+                size: "sm",
+                className: "audio-support-links__action",
+                disabled: props.busy,
+                "aria-label": "Confirm unlink " + name,
+                onClick: props.onConfirm,
+              },
+              props.busy ? "Working\u2026" : "Confirm unlink"
+            ),
+            h(
+              Button,
+              {
+                variant: "secondary",
+                size: "sm",
+                className: "audio-support-links__action",
+                disabled: props.busy,
+                "aria-label": "Keep " + name + " linked",
+                onClick: props.onCancel,
+              },
+              "Cancel"
+            )
+          )
+        : h(
+            Button,
+            {
+              id: unlinkId(id),
+              variant: "danger",
+              size: "sm",
+              className: "audio-support-links__action",
+              disabled: props.busy,
+              "aria-label": "Unlink " + name,
+              onClick: props.onAskConfirm,
+            },
+            props.busy ? "Working\u2026" : "Unlink"
+          )
     );
   }
 
@@ -268,12 +390,14 @@
     var row = props.row;
     var label = sceneLabel(row);
     var duration = sceneDuration(row);
+    var id = String(row.id);
+    var name = (shared.getSceneDisplayName(row) || "Untitled") + " (scene " + id + ")";
     return h(
       "li",
       { className: "audio-support-links__row audio-support-links__row--picker" },
       h(
         Link,
-        { to: "/scenes/" + row.id, className: "audio-support-links__name", title: label },
+        { to: "/scenes/" + id, className: "audio-support-links__name", title: label },
         label
       ),
       duration
@@ -282,11 +406,12 @@
       h(
         Button,
         {
+          id: linkId(id),
           variant: "primary",
           size: "sm",
           className: "audio-support-links__action",
           disabled: props.busy,
-          "aria-label": "Link " + label,
+          "aria-label": "Link " + name,
           onClick: props.onLink,
         },
         props.busy ? "Working\u2026" : "Link"
@@ -362,9 +487,15 @@
     var s1 = useState(true);
     var loading = s1[0];
     var setLoading = s1[1];
+    // A failed *load*: the list cannot be shown at all, so it owns the section.
     var s2 = useState(null);
-    var error = s2[0];
-    var setError = s2[1];
+    var loadError = s2[0];
+    var setLoadError = s2[1];
+    // A failed *write*: the list is still true, so it stays on screen and the
+    // alert sits above it. One state for both used to wipe the list.
+    var s2b = useState(null);
+    var writeError = s2b[0];
+    var setWriteError = s2b[1];
     var s3 = useState([]);
     var rows = s3[0];
     var setRows = s3[1];
@@ -375,8 +506,8 @@
     var term = s5[0];
     var setTerm = s5[1];
     var s6 = useState([]);
-    var results = s6[0];
-    var setResults = s6[1];
+    var pickerRows = s6[0];
+    var setPickerRows = s6[1];
     var s7 = useState(false);
     var searching = s7[0];
     var setSearching = s7[1];
@@ -386,6 +517,37 @@
     var s9 = useState("");
     var status = s9[0];
     var setStatus = s9[1];
+
+    // How many rows each list has asked for. The queries return a `count`, so
+    // "showing 20 of 57" is a fact about the server's answer rather than a
+    // guess from the length of one page — and Load more asks for the next one.
+    var s10 = useState(LIST_PAGE_SIZE);
+    var listLimit = s10[0];
+    var setListLimit = s10[1];
+    var s11 = useState(PICKER_PAGE_SIZE);
+    var pickerLimit = s11[0];
+    var setPickerLimit = s11[1];
+    var s12 = useState(0);
+    var pickerTotal = s12[0];
+    var setPickerTotal = s12[1];
+    var s16 = useState(null);
+    var searchError = s16[0];
+    var setSearchError = s16[1];
+    var s17 = useState(0);
+    var searchNonce = s17[0];
+    var setSearchNonce = s17[1];
+
+    // The row waiting for "Confirm unlink". Unlinking writes to the library
+    // with nothing to undo, so it takes two clicks on the same row — and Esc
+    // or Cancel puts it back.
+    var s18 = useState(null);
+    var confirmId = s18[0];
+    var setConfirmId = s18[1];
+    // Set by a handler, consumed after the render that produced the node: a
+    // click handler cannot focus what React has not drawn yet.
+    var s19 = useState(null);
+    var focusTarget = s19[0];
+    var setFocusTarget = s19[1];
 
     var mounted = useRef(true);
     useEffect(function () {
@@ -407,7 +569,7 @@
           .then(function (fetched) {
             if (!mounted.current) return null;
             setScene(fetched);
-            setError(null);
+            setLoadError(null);
             if (!fetched) {
               setRows([]);
               setTotal(0);
@@ -422,7 +584,7 @@
               });
             }
             return queryScenes(shared.reverseSceneFilter(sceneId), {
-              per_page: LIST_PAGE_SIZE,
+              per_page: listLimit,
               sort: "path",
             }).then(function (result) {
               if (!mounted.current) return;
@@ -434,7 +596,7 @@
           .catch(function (err) {
             console.error("AudioSupport links: load failed", err);
             if (mounted.current) {
-              setError("Could not load soundtrack links.");
+              setLoadError("Could not load soundtrack links.");
               setRows([]);
               setTotal(0);
             }
@@ -443,7 +605,7 @@
             if (mounted.current) setLoading(false);
           });
       },
-      [sceneId]
+      [sceneId, listLimit]
     );
 
     useEffect(
@@ -453,35 +615,45 @@
       [load]
     );
 
+    useEffect(function () {
+      if (!focusTarget) return;
+      setFocusTarget(null);
+      focusById(focusTarget);
+    }, [focusTarget]);
+
     // Debounced picker search. The filter is built by the shared module so the
     // "audio-only" / "has a video stream" split has exactly one definition.
+    //
+    // The effect stores what the server answered and nothing else: which of
+    // those rows is on screen is decided at render time, from the linked set
+    // that the list already holds. That is what keeps `rows` (a new array after
+    // every write) and `scene` (a new object after every re-read) out of the
+    // dependencies — with either of them in there, every link or unlink bought
+    // a second query 300 ms later for a list the user had not changed.
+    var hasScene = !!scene;
     useEffect(
       function () {
-        if (!sceneId || !scene) return undefined;
+        if (!sceneId || !hasScene) return undefined;
         var cancelled = false;
         setSearching(true);
         var timer = setTimeout(function () {
           var filter = isAudio
             ? shared.videoSceneFilter(term)
             : shared.audioSceneFilter(term);
-          queryScenes(filter, { per_page: PICKER_PAGE_SIZE, sort: "path" })
+          queryScenes(filter, { per_page: pickerLimit, sort: "path" })
             .then(function (result) {
               if (cancelled) return;
-              var linked = {};
-              var ids = isAudio
-                ? rows.map(function (r) { return String(r.id); })
-                : shared.linkedAudioIds(scene.custom_fields);
-              for (var i = 0; i < ids.length; i++) linked[ids[i]] = true;
-              linked[sceneId] = true;
-              setResults(
-                result.scenes.filter(function (candidate) {
-                  return !linked[String(candidate.id)];
-                })
-              );
+              setPickerRows(result.scenes);
+              setPickerTotal(result.count);
+              setSearchError(null);
             })
             .catch(function (err) {
+              // A search that failed is not a search with no matches: the
+              // picker says so, with a Retry, and never "No scenes match".
               console.warn("AudioSupport links: search failed", err);
-              if (!cancelled) setResults([]);
+              if (cancelled) return;
+              setPickerRows([]);
+              setSearchError("Could not search the library. See the browser console for the failed request.");
             })
             .then(function () {
               if (!cancelled) setSearching(false);
@@ -493,42 +665,80 @@
           clearTimeout(timer);
         };
       },
-      [sceneId, scene, isAudio, term, rows]
+      [sceneId, hasScene, isAudio, term, pickerLimit, searchNonce]
     );
+
+    // The write that could not be saved, kept so Retry can hand the same input
+    // to Stash again instead of asking the user to find the row again.
+    var pendingWrite = useRef(null);
 
     // A link always lives on the video scene, so from the audio page the write
     // targets the picked video and carries this scene's id.
-    function applyWrite(input, done) {
+    function applyWrite(input, done, focusAfter) {
       if (!input) return;
+      pendingWrite.current = { input: input, done: done, focusAfter: focusAfter };
       setBusyId(input.id);
       setStatus("");
+      setWriteError(null);
       writeLinks(input)
         .then(function () {
           if (!mounted.current) return;
+          pendingWrite.current = null;
           setStatus(done);
+          if (focusAfter) setFocusTarget(focusAfter);
+          // The cached scene is one write old: drop it so the list below reads
+          // the links as they are now, not as they were (see queryScene).
+          forgetScene(sceneId);
           return load();
         })
         .catch(function (err) {
           console.error("AudioSupport links: write failed", err);
-          if (mounted.current) setError("Could not save the change. See the browser console.");
+          if (!mounted.current) return;
+          // The link is untouched — the write never landed — so the list stays
+          // on screen and the alert above it offers Retry.
+          setWriteError("Could not save the change; the link is unchanged.");
         })
         .then(function () {
           if (mounted.current) setBusyId(null);
         });
     }
 
+    function retryWrite() {
+      var last = pendingWrite.current;
+      if (!last) {
+        setWriteError(null);
+        return;
+      }
+      applyWrite(last.input, last.done, last.focusAfter);
+    }
+
     function handleLink(targetId) {
       var input = isAudio
         ? shared.linkInput(targetId, [sceneId])
         : shared.linkInput(sceneId, [targetId]);
-      applyWrite(input, "Linked.");
+      // The picker re-filters a third of a second later, so the caret goes to
+      // the box the next choice starts in rather than to a row that is about
+      // to disappear.
+      applyWrite(input, "Linked.", SEARCH_INPUT_ID);
     }
 
-    function handleUnlink(targetId) {
+    function askUnlink(targetId) {
+      setConfirmId(String(targetId));
+      setFocusTarget(confirmUnlinkId(targetId));
+    }
+
+    function cancelUnlink(targetId) {
+      setConfirmId(null);
+      setFocusTarget(unlinkId(targetId));
+    }
+
+    function confirmUnlink(targetId, index) {
       var input = isAudio
         ? shared.unlinkInput(targetId, [sceneId])
         : shared.unlinkInput(sceneId, [targetId]);
-      applyWrite(input, "Unlinked.");
+      var neighbour = rows[index + 1] || rows[index - 1];
+      setConfirmId(null);
+      applyWrite(input, "Unlinked.", neighbour ? unlinkId(neighbour.id) : SEARCH_INPUT_ID);
     }
 
     if (!sceneId) return null;
@@ -540,6 +750,46 @@
       : "No soundtrack linked yet. Search below to attach an audio scene — the link is stored on this scene, so each audio page can list the videos that use it.";
     var searchLabel = isAudio ? "Search video scenes by file path" : "Search audio scenes by file path";
     var searchPlaceholder = isAudio ? "Path contains\u2026" : "Path contains\u2026";
+
+    var listPageable = isAudio && rows.length < total;
+
+    // Which candidates are on screen, decided here rather than in the search
+    // effect: the linked set changes with every write, and a set that is only
+    // read at render time cannot make the effect re-query. This is also what
+    // makes a row disappear the moment it is linked, without a second request.
+    var linkedNow = {};
+    var linkedIds = isAudio
+      ? rows.map(function (row) { return String(row.id); })
+      : shared.linkedAudioIds(scene ? scene.custom_fields : null);
+    for (var l = 0; l < linkedIds.length; l++) linkedNow[String(linkedIds[l])] = true;
+    linkedNow[sceneId] = true;
+
+    var pickerFetched = pickerRows.length;
+    var visibleRows = pickerRows.filter(function (candidate) {
+      return !linkedNow[String(candidate.id)];
+    });
+    var pickerHiddenSelf = 0;
+    for (var s = 0; s < pickerRows.length; s++) {
+      if (String(pickerRows[s].id) === sceneId) pickerHiddenSelf++;
+    }
+    var pickerHiddenLinked = Math.max(0, pickerFetched - visibleRows.length - pickerHiddenSelf);
+
+    var hiddenAll = pickerHiddenLinked + pickerHiddenSelf;
+    var pickerEmptyText;
+    if (!term.trim()) {
+      pickerEmptyText = "Type part of a file path to search.";
+    } else if (pickerFetched === 0) {
+      pickerEmptyText = "No scenes match that path.";
+    } else if (hiddenAll === pickerHiddenSelf && pickerHiddenSelf > 0) {
+      pickerEmptyText = "The only scene matching that path is this one — a scene cannot be linked to itself.";
+    } else if (pickerFetched < pickerTotal) {
+      pickerEmptyText =
+        "All " + hiddenAll + " matches shown are already linked \u2014 use Load more to look further.";
+    } else {
+      pickerEmptyText =
+        "All " + hiddenAll + " scene" + (hiddenAll === 1 ? "" : "s") + " matching that path " +
+        (hiddenAll === 1 ? "is" : "are") + " already linked.";
+    }
 
     return h(
       "div",
@@ -555,36 +805,98 @@
             ? h("span", { className: "audio-support-links__heading-count" }, String(total))
             : null
         ),
-        error
-          ? h(
-              Alert,
-              { variant: "danger", className: "audio-support-links__alert" },
-              error
-            )
-          : null,
-        loading
+        writeError
           ? h(
               "div",
-              { className: "audio-support-links__loading" },
-              h(Spinner, { animation: "border", size: "sm", role: "status", "aria-hidden": "true" }),
-              h("span", { className: "audio-support-links__loading-text" }, "Loading\u2026")
-            )
-          : rows.length
-            ? h(
-                "ul",
-                { className: "audio-support-links__list", role: "list" },
-                rows.map(function (row) {
-                  return h(LinkedRow, {
-                    key: "linked-" + row.id,
-                    row: row,
-                    busy: busyId !== null && (busyId === String(row.id) || busyId === sceneId),
-                    onUnlink: function () {
-                      handleUnlink(String(row.id));
-                    },
-                  });
-                })
+              { className: "audio-support-links__error-row" },
+              h(
+                Alert,
+                { variant: "danger", role: "alert", className: "audio-support-links__alert" },
+                writeError
+              ),
+              h(
+                Button,
+                { variant: "secondary", size: "sm", onClick: retryWrite },
+                "Retry"
               )
-            : h("p", { className: "audio-support-links__empty" }, emptyText)
+            )
+          : null,
+        loadError
+          ? h(
+              "div",
+              // The list is unknown, so this is the only thing the section
+              // says: an alert and a way to read it again. The empty sentence
+              // ("No soundtrack linked yet") is a claim about the data and must
+              // not be made when the data could not be read.
+              { className: "audio-support-links__error-row" },
+              h(
+                Alert,
+                { variant: "danger", role: "alert", className: "audio-support-links__alert" },
+                loadError
+              ),
+              h(
+                Button,
+                { variant: "secondary", size: "sm", onClick: function () { load(); } },
+                "Retry"
+              )
+            )
+          : loading && !rows.length
+            ? h(
+                "div",
+                { className: "audio-support-links__loading" },
+                h(Spinner, { animation: "border", size: "sm", role: "status", "aria-hidden": "true" }),
+                h("span", { className: "audio-support-links__loading-text" }, "Loading\u2026")
+              )
+            : rows.length
+              ? h(
+                  "div",
+                  null,
+                  h(
+                    "ul",
+                    { className: "audio-support-links__list", role: "list" },
+                    rows.map(function (row, index) {
+                      var id = String(row.id);
+                      var confirming = confirmId === id;
+                      return h(LinkedRow, {
+                        key: "linked-" + id,
+                        row: row,
+                        confirming: confirming,
+                        busy: busyId !== null && (busyId === id || busyId === sceneId),
+                        onAskConfirm: function () { askUnlink(id); },
+                        onConfirm: function () { confirmUnlink(id, index); },
+                        onCancel: function () { cancelUnlink(id); },
+                        onKeyDown: function (event) {
+                          if (event.key === "Escape" && confirming) {
+                            event.stopPropagation();
+                            cancelUnlink(id);
+                          }
+                        },
+                      });
+                    })
+                  ),
+                  listPageable
+                    ? h(
+                        "div",
+                        { className: "audio-support-links__pager" },
+                        h(
+                          "span",
+                          { className: "audio-support-links__pager-count" },
+                          "Showing " + rows.length + " of " + total
+                        ),
+                        h(
+                          Button,
+                          {
+                            variant: "secondary",
+                            size: "sm",
+                            disabled: loading,
+                            onClick: function () { setListLimit(listLimit + LIST_PAGE_SIZE); },
+                          },
+                          loading ? "Loading\u2026" : "Load more"
+                        )
+                      )
+                    : null
+                )
+              : h("p", { className: "audio-support-links__empty" }, emptyText)
       ),
       h(
         "div",
@@ -592,11 +904,11 @@
         h("h3", { className: "audio-support-links__heading" }, pickerHeading),
         h(
           Form.Group,
-          { className: "audio-support-links__search", controlId: "audio-support-links-search" },
-          h(Form.Label, { className: "sr-only", htmlFor: "audio-support-links-search" }, searchLabel),
+          { className: "audio-support-links__search", controlId: SEARCH_INPUT_ID },
+          h(Form.Label, { className: "sr-only", htmlFor: SEARCH_INPUT_ID }, searchLabel),
           h(Form.Control, {
             type: "search",
-            id: "audio-support-links-search",
+            id: SEARCH_INPUT_ID,
             value: term,
             placeholder: searchPlaceholder,
             onChange: function (e) {
@@ -604,35 +916,72 @@
             },
           })
         ),
-        searching
+        searchError
           ? h(
               "div",
-              { className: "audio-support-links__loading" },
-              h(Spinner, { animation: "border", size: "sm", role: "status", "aria-hidden": "true" }),
-              h("span", { className: "audio-support-links__loading-text" }, "Searching\u2026")
+              { className: "audio-support-links__error-row" },
+              h(
+                Alert,
+                { variant: "danger", role: "alert", className: "audio-support-links__alert" },
+                searchError
+              ),
+              h(
+                Button,
+                {
+                  variant: "secondary",
+                  size: "sm",
+                  onClick: function () { setSearchNonce(searchNonce + 1); },
+                },
+                "Retry"
+              )
             )
-          : results.length
+          : searching
             ? h(
-                "ul",
-                { className: "audio-support-links__list", role: "list" },
-                results.map(function (row) {
-                  return h(PickerRow, {
-                    key: "pick-" + row.id,
-                    row: row,
-                    busy: busyId === String(row.id) || busyId === sceneId,
-                    onLink: function () {
-                      handleLink(String(row.id));
-                    },
-                  });
-                })
+                "div",
+                { className: "audio-support-links__loading" },
+                h(Spinner, { animation: "border", size: "sm", role: "status", "aria-hidden": "true" }),
+                h("span", { className: "audio-support-links__loading-text" }, "Searching\u2026")
               )
-            : h(
-                "p",
-                { className: "audio-support-links__empty" },
-                term.trim()
-                  ? "No matching scenes."
-                  : "Type part of a file path to search."
-              )
+            : visibleRows.length
+              ? h(
+                  "div",
+                  null,
+                  h(
+                    "ul",
+                    { className: "audio-support-links__list", role: "list" },
+                    visibleRows.map(function (row) {
+                      return h(PickerRow, {
+                        key: "pick-" + row.id,
+                        row: row,
+                        busy: busyId === String(row.id) || busyId === sceneId,
+                        onLink: function () {
+                          handleLink(String(row.id));
+                        },
+                      });
+                    })
+                  ),
+                  pickerFetched < pickerTotal
+                    ? h(
+                        "div",
+                        { className: "audio-support-links__pager" },
+                        h(
+                          "span",
+                          { className: "audio-support-links__pager-count" },
+                          "Showing " + pickerFetched + " of " + pickerTotal
+                        ),
+                        h(
+                          Button,
+                          {
+                            variant: "secondary",
+                            size: "sm",
+                            onClick: function () { setPickerLimit(pickerLimit + PICKER_PAGE_SIZE); },
+                          },
+                          "Load more"
+                        )
+                      )
+                    : null
+                )
+              : h("p", { className: "audio-support-links__empty" }, pickerEmptyText)
       ),
       h(
         "div",

@@ -26,9 +26,13 @@
   vertical-align: -0.125em;
   border-radius: 2px;
   object-fit: contain;
-  /* Some icons are white-on-transparent; a hairline keeps them visible. */
-  box-shadow: 0 0 0 1px rgba(127, 127, 127, 0.25);
-  background-color: rgba(127, 127, 127, 0.08);
+  /* Some favicons are white-on-transparent and vanish on a light background.
+     A box-shadow ring plus a grey wash fixed that by drawing a box around
+     EVERY icon, which dimmed every coloured favicon too. A drop-shadow is
+     taken from the image's own alpha instead: a full-bleed coloured icon is
+     opaque, so its shadow has nothing to show; a glyph on transparent gets a
+     hairline along its own edges. */
+  filter: drop-shadow(0 0 0.6px rgba(127, 127, 127, 0.55));
 }
 
 .elg-letter {
@@ -51,8 +55,9 @@
 
 .elg-count {
   /* Fixed px, not em: Carbon Arc sets `.btn { font-size: 0.8125rem }`, so an
-     em-based badge collapses to ~7.7px inside these buttons. */
-  font-size: 9px;
+     em-based badge collapses to ~7.7px inside these buttons. 10px is the
+     smallest size that still reads as a digit rather than a speck. */
+  font-size: 10px;
   font-weight: 500;
   line-height: 1;
   vertical-align: super;

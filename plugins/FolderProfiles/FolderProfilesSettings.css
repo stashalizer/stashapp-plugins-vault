@@ -21,8 +21,16 @@
   --fp-muted: var(--bs-secondary-color, #9aa7ae);
   --fp-accent: var(--bs-primary, #137cbd);
   --fp-surface: var(--bs-body-bg, #202b33);
-  --fp-raised: rgba(255, 255, 255, 0.04);
-  --fp-line: rgba(255, 255, 255, 0.12);
+  /* Hairlines and the raised wash fall back to a mid grey, not to white: 12 %
+     white is invisible on a light host, and the hairline is the only thing
+     that separates a rule card, its fields and the page. Bootstrap 5 themes
+     get their own values (Carbon Arc points --bs-border-color at --ca-line
+     and --bs-card-bg at --ca-card, which is within a shade of the 12 % / 4 %
+     washes that were painted before); Bootstrap 4, which defines no --bs-*
+     at all, lands on the grey, which reads on a dark canvas and on a light
+     one. */
+  --fp-raised: var(--bs-card-bg, rgba(128, 128, 128, 0.08));
+  --fp-line: var(--bs-border-color, rgba(128, 128, 128, 0.32));
   --fp-danger: #d9534f;
   --fp-ok: #4caf7d;
 
@@ -118,6 +126,24 @@
   display: none;
 }
 
+/* A switch and the sentence that says what it does. The sentence used to be a
+   `title` on the label: a tooltip needs a hover, so a finger never saw it and
+   a keyboard user only met it after landing on the switch. It is text under
+   the switch now, wired to the checkbox with aria-describedby — outside the
+   <label>, so the sentence is a description and not part of the switch's
+   name. */
+.fp-switch-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 0 1 auto;
+  max-width: 34ch;
+}
+
+.fp-switch__hint {
+  margin: 0;
+}
+
 /* --- rules ------------------------------------------------------------- */
 
 .fp-rules {
@@ -132,8 +158,30 @@
   background: var(--fp-raised);
 }
 
+/* A paused rule is marked on its frame and its fields, never by fading the
+   text. `opacity: 0.55` on the card took the name, the labels and the hints
+   with it — the muted ink at 55 % is 2.8:1 on the panel, under AA — and
+   unreadable text is text the user cannot check before switching the rule
+   back on. So: the card loses its fill and its solid rim, the fields step
+   back to the muted ink (5.8:1 on Carbon Arc's canvas, 5.9:1 on the stock
+   one), and the name keeps full ink because it is how the rule is recognised
+   in the list. */
 .fp-rule--off {
-  opacity: 0.55;
+  background: transparent;
+  border-style: dashed;
+}
+
+.fp-rule--off .fp-input {
+  color: var(--fp-muted);
+  background: transparent;
+}
+
+.fp-rule--off .fp-rule__name {
+  color: var(--fp-text);
+}
+
+.fp-rule__hint {
+  margin: 0 0 10px;
 }
 
 .fp-rule__head {
@@ -189,10 +237,23 @@
   opacity: 0.8;
 }
 
+/* One focus ring for the whole page, drawn the way the theme draws its own
+   (`outline`, no glow). The rule this replaces removed the outline and put a
+   hard-coded 25 % blue halo in its place: a text field is exactly what a
+   keyboard user is looking at, and a halo was neither visible on a tinted
+   panel nor the right colour under Carbon Arc. `--fp-accent` is the host's
+   `--bs-primary`, which Carbon Arc repoints at its signal — so the ring
+   follows arc, patina, dusk or a custom signal without a rule of its own,
+   and it never paints a glow over the theme's own ring. The border still
+   takes the accent on a plain :focus, so the field being typed in is marked
+   even in a browser where the outline is suppressed. */
 .fp-input:focus {
-  outline: none;
   border-color: var(--fp-accent);
-  box-shadow: 0 0 0 2px rgba(19, 124, 189, 0.25);
+}
+
+.fp-input:focus-visible {
+  outline: 2px solid var(--fp-accent);
+  outline-offset: 2px;
 }
 
 .fp-textarea {
@@ -238,6 +299,12 @@
 
 .fp-btn:hover:not(:disabled) {
   border-color: var(--fp-accent);
+}
+
+/* The same ring as a field's: a tab through the page never loses the caret. */
+.fp-btn:focus-visible {
+  outline: 2px solid var(--fp-accent);
+  outline-offset: 2px;
 }
 
 .fp-btn:disabled {

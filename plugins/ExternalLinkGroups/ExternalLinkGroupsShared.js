@@ -99,9 +99,19 @@
   // Negative results expire faster — a site that was down this morning is
   // usually worth retrying the same day.
   var ICON_FAIL_TTL_MS = 6 * 60 * 60 * 1000;
-  // Per-candidate budget. A host that black-holes the request never fires
-  // onload or onerror, so the probe needs its own deadline.
-  var ICON_PROBE_TIMEOUT_MS = 4000;
+  // Per-candidate budget for the two icon services. A host that black-holes
+  // the request never fires onload or onerror, so the probe needs its own
+  // deadline — but the services are CDNs that answer (or 404) quickly, and 4s
+  // each made one slow domain a 12-second wait across three candidates.
+  var ICON_PROBE_TIMEOUT_MS = 2500;
+  // The site's own /favicon.ico is the candidate that hangs: self-hosted, behind
+  // a proxy, or simply not answering. It gets the shorter budget, so a dead
+  // favicon costs 2s before the services are tried instead of 4.
+  var ICON_FAVICON_TIMEOUT_MS = 2000;
+  // How many domains are resolved at once. A page of five new domains used to
+  // start five chains at once — up to fifteen third-party requests over fifteen
+  // sockets — which is the page's problem, not the icon's.
+  var ICON_CONCURRENCY = 3;
 
   // One hostname label: 1–63 chars, alphanumeric at both ends, hyphens inside.
   var LABEL = "[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?";
@@ -640,6 +650,8 @@
     ICON_TTL_MS: ICON_TTL_MS,
     ICON_FAIL_TTL_MS: ICON_FAIL_TTL_MS,
     ICON_PROBE_TIMEOUT_MS: ICON_PROBE_TIMEOUT_MS,
+    ICON_FAVICON_TIMEOUT_MS: ICON_FAVICON_TIMEOUT_MS,
+    ICON_CONCURRENCY: ICON_CONCURRENCY,
     makeDefaultConfig: makeDefaultConfig,
     normalizeDomain: normalizeDomain,
     hostnameOf: hostnameOf,

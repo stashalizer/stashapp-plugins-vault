@@ -7,13 +7,34 @@
  * `.mosaic-filter-settings`.
  */
 
+/* The page reads the host before it names a colour: Carbon Arc's signal and
+   ink, then a Bootstrap 5 theme's --bs-*, then the Bootstrap 4 blue this page
+   was drawn on (and the bright fallbacks for the stock dark UI, which defines
+   no --bs-* at all). See MosaicFilterSettings.js for what each field edits. */
 .mosaic-filter-settings {
+  --mfs-accent: var(--ca-arc, var(--bs-primary, #137cbd));
+  --mfs-accent-ink: var(--ca-arc-ink, #fff);
+  --mfs-accent-12: var(--ca-arc-12, rgba(19, 124, 189, 0.12));
+  --mfs-accent-24: var(--ca-arc-24, rgba(19, 124, 189, 0.24));
+  --mfs-accent-40: var(--ca-arc-40, rgba(19, 124, 189, 0.4));
+  --mfs-danger: var(--bs-danger, #ff8e8e);
+  --mfs-line: var(--bs-border-color, rgba(128, 128, 128, 0.3));
+  --mfs-muted: var(--bs-secondary-color, #9aa7ae);
+
   max-width: 760px;
   margin: 0 auto;
   padding: 24px 16px;
-  font-family: sans-serif;
+  font-family: inherit;
   color: inherit;
   line-height: 1.4;
+}
+
+/* One focus ring for every control on the page, drawn the way the theme draws
+   its own: 2px of accent with a 2px gap. Per-control blue outlines used to be
+   written one at a time and only on three of the controls. */
+.mosaic-filter-settings :focus-visible {
+  outline: 2px solid var(--mfs-accent);
+  outline-offset: 2px;
 }
 
 .mosaic-filter-settings h1 {
@@ -67,8 +88,8 @@
 }
 
 .mosaic-filter-settings__region--selected {
-  border-color: rgba(70, 130, 220, 0.85);
-  background: rgba(70, 130, 220, 0.1);
+  border-color: var(--mfs-accent);
+  background: var(--mfs-accent-12);
 }
 
 .mosaic-filter-settings__region-pick {
@@ -90,8 +111,7 @@
 }
 
 .mosaic-filter-settings__region-name:focus {
-  outline: 2px solid rgba(100, 150, 255, 0.6);
-  outline-offset: 1px;
+  border-color: var(--mfs-accent-40);
 }
 
 .mosaic-filter-settings__region-state {
@@ -147,15 +167,17 @@
 
 .mosaic-filter-settings__row input[type="number"]:focus,
 .mosaic-filter-settings__row select:focus {
-  outline: 2px solid rgba(100, 150, 255, 0.6);
-  outline-offset: 1px;
+  border-color: var(--mfs-accent-40);
 }
 
-.mosaic-filter-settings__checkbox {
-  flex-direction: row !important;
-  align-items: center !important;
-  gap: 6px !important;
-  min-width: 0 !important;
+/* The checkbox sits in the same .row as the fields, whose label rule stacks
+   them in a column with a 140px floor. This wins on specificity instead of
+   !important: one class more than the rule it overrides. */
+.mosaic-filter-settings__row .mosaic-filter-settings__checkbox {
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
 }
 
 .mosaic-filter-settings__checkbox input[type="checkbox"] {
@@ -170,7 +192,7 @@
 }
 
 .mosaic-filter-settings__error {
-  color: #d33;
+  color: var(--mfs-danger);
   font-size: 13px;
 }
 
@@ -199,13 +221,16 @@
 }
 
 .mosaic-filter-settings__button--primary {
-  background: rgba(70, 130, 220, 0.85);
-  border-color: rgba(70, 130, 220, 0.85);
-  color: #fff;
+  background: var(--mfs-accent);
+  border-color: var(--mfs-accent);
+  color: var(--mfs-accent-ink);
 }
 
+/* White on rgba(70,130,220,1) was 3.83:1 — the hover lightened the fill under
+   the text. A ring changes no luminance: the text stays on the fill it was
+   measured on. */
 .mosaic-filter-settings__button--primary:hover:not([disabled]) {
-  background: rgba(70, 130, 220, 1);
+  box-shadow: 0 0 0 2px var(--mfs-accent-40);
 }
 
 /* The launcher on Settings > Tools is a `.setting` row drawn by Stash itself
@@ -232,7 +257,35 @@
   flex: 1;
 }
 
+/* The preset name is a link to its scene/studio: the accent, underlined on
+   hover so it reads as a link without shouting next to a muted row. */
+.mosaic-filter-settings__preset-link {
+  color: var(--mfs-accent);
+  text-decoration: none;
+}
+
+.mosaic-filter-settings__preset-link:hover,
+.mosaic-filter-settings__preset-link:focus-visible {
+  text-decoration: underline;
+}
+
+/* Polite live region for the target switch: in the accessibility tree, out of
+   the layout. */
+.mosaic-filter-settings__sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+
 .mosaic-filter-settings__button--danger {
-  border-color: rgba(220, 80, 80, 0.6);
-  color: rgb(220, 80, 80);
+  border-color: var(--mfs-danger);
+  color: var(--mfs-danger);
 }

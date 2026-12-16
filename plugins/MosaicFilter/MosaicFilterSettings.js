@@ -21,7 +21,7 @@
 
   const React = PluginApi.React;
   const h = React.createElement;
-  const { useState, useEffect } = React;
+  const { useState, useEffect, useRef } = React;
   const { Route, Link } = PluginApi.libraries.ReactRouterDOM;
 
   const CONFIG_KEY = window.MosaicFilterShared.CONFIG_KEY;
@@ -87,6 +87,123 @@
     return config.default;
   }
 
+  // --- preset names --------------------------------------------------------
+  //
+  // Presets are stored by id only (the overlay writes them from the scene /
+  // studio it is standing on), so a list built from the config alone can only
+  // say "Scene 1234": no title, nothing to click. The names come from one
+  // aliased lookup per chunk of ids — the same shape the Soundtrack tab uses —
+  // and an id that does not resolve (a deleted scene) keeps its id label
+  // rather than blanking the row.
+
+  const Apollo = PluginApi.libraries.Apollo;
+  const gql = Apollo && typeof Apollo.gql === "function" ? Apollo.gql : null;
+  const stashService = PluginApi.utils && PluginApi.utils.StashService;
+  const apollo = stashService && typeof stashService.getClient === "function" ? stashService.getClient() : null;
+  const NAME_CHUNK = 40;
+
+  // Where the preset points: Stash's own detail routes, so the link is an
+  // in-app (SPA) navigation, not a new tab.
+  function presetHref(kind, id) {
+    return (kind === "scene" ? "/scenes/" : "/studios/") + id;
+  }
+
+  function presetIdLabel(kind, id) {
+    return (kind === "scene" ? "Scene " : "Studio ") + id;
+  }
+
+  function presetNamesQuery(kind, ids) {
+    const defs = ids.map(function (_id, i) { return "$id" + i + ": ID!"; }).join(", ");
+    const fields = ids.map(function (_id, i) {
+      return kind === "scene"
+        ? "n" + i + ": findScene(id: $id" + i + ") { id title }"
+        : "n" + i + ": findStudio(id: $id" + i + ") { id name }";
+    }).join(" ");
+    return "query MosaicFilterPresetNames(" + defs + ") { " + fields + " }";
+  }
+
+  function presetNamesVariables(ids) {
+    const vars = {};
+    ids.forEach(function (id, i) { vars["id" + i] = String(id); });
+    return vars;
+  }
+
+  /** { "scene:<id>": "Title", "studio:<id>": "Name" } for the ids that resolve. */
+  async function fetchPresetNames(kind, ids) {
+    const out = {};
+    if (!apollo || !gql || ids.length === 0) return out;
+    for (let start = 0; start < ids.length; start += NAME_CHUNK) {
+      const chunk = ids.slice(start, start + NAME_CHUNK);
+      const result = await apollo.query({
+        query: gql(presetNamesQuery(kind, chunk)),
+        variables: presetNamesVariables(chunk),
+        fetchPolicy: "no-cache",
+      });
+      const data = (result && result.data) || {};
+      chunk.forEach(function (id, i) {
+        const node = data["n" + i];
+        const name = kind === "scene" ? (node && node.title) : (node && node.name);
+        if (name) out[kind + ":" + id] = String(name);
+      });
+    }
+    return out;
+  }
+
+  // --- number field --------------------------------------------------------
+
+  /**
+   * A numeric input that keeps what was typed while it is being typed.
+   *
+   * Clamping on every keystroke is what made the width field impossible to
+   * use: with a 5 % minimum, typing "30" was clamped to 5 on the first key and
+   * the second key appended to that — 5 then 50. The draft text is local to
+   * this field; the value is parsed, clamped and committed on blur or Enter
+   * (Escape restores the committed value), and an empty or non-numeric draft
+   * falls back to the committed value instead of producing NaN.
+   */
+  function NumberField(props) {
+    const [text, setText] = useState(String(props.value));
+    const [editing, setEditing] = useState(false);
+
+    // While the field is not being typed in, the committed value is what it
+    // shows: a Reset, a Discard or switching the edited region has to reach it.
+    useEffect(function () {
+      if (!editing) setText(String(props.value));
+    }, [props.value, editing]);
+
+    function commit() {
+      const parsed = parseInt(text, 10);
+      const next = isNaN(parsed) ? props.value : clamp(parsed, props.min, props.max);
+      setEditing(false);
+      setText(String(next));
+      if (next !== props.value) props.onCommit(next);
+    }
+
+    return h("input", {
+      type: "number",
+      className: "mosaic-filter-settings__number",
+      min: props.min,
+      max: props.max,
+      step: props.step || 1,
+      value: editing ? text : String(props.value),
+      "aria-label": props.label,
+      onChange: function (e) {
+        setEditing(true);
+        setText(e.target.value);
+      },
+      onBlur: commit,
+      onKeyDown: function (e) {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          commit();
+        } else if (e.key === "Escape") {
+          setEditing(false);
+          setText(String(props.value));
+        }
+      },
+    });
+  }
+
   function MosaicFilterSettingsPage() {
     const [config, setConfig] = useState(function () { return makeDefaultConfig(); });
     const [target, setTarget] = useState({ kind: "default", id: null });
@@ -98,6 +215,15 @@
     // Retry button; the form renders only after a successful load.
     const [loadError, setLoadError] = useState(null);
     const [reloadToken, setReloadToken] = useState(0);
+    // The config as it was last loaded or successfully saved, serialized:
+    // Discard restores this, and its absence is what "nothing to discard" means.
+    const savedRef = useRef(null);
+    // Display names for the preset ids, keyed "scene:<id>" / "studio:<id>".
+    const [presetNames, setPresetNames] = useState({});
+    // What the target switch is announced as (a stable polite live region).
+    const [announcement, setAnnouncement] = useState("");
+    const headingRef = useRef(null);
+    const focusHeadingRef = useRef(false);
 
     useEffect(function () {
       let cancelled = false;
@@ -108,6 +234,10 @@
           setConfig(normalizeConfig(stored));
           setLoaded(true);
           setLoadError(null);
+          // Discard's baseline. Computed separately from the state object on
+          // purpose: the editor always builds a new graph, so this snapshot
+          // cannot be written through by an edit.
+          savedRef.current = JSON.stringify(normalizeConfig(stored));
         } catch (err) {
           if (cancelled) return;
           console.error("MosaicFilter settings: failed to read configuration", err);
@@ -119,6 +249,69 @@
       })();
       return function () { cancelled = true; };
     }, [reloadToken]);
+
+    // Names for the preset rows. Keyed on the id lists, not on the config
+    // object: adding a filter, editing a value or switching the target must
+    // not send the lookup again.
+    const sceneIdsKey = Object.keys(config.scenePresets).join(",");
+    const studioIdsKey = Object.keys(config.studioPresets).join(",");
+    useEffect(function () {
+      if (!loaded) return undefined;
+      let cancelled = false;
+      const sceneIds = sceneIdsKey ? sceneIdsKey.split(",") : [];
+      const studioIds = studioIdsKey ? studioIdsKey.split(",") : [];
+      if (!sceneIds.length && !studioIds.length) return undefined;
+      Promise.all([fetchPresetNames("scene", sceneIds), fetchPresetNames("studio", studioIds)])
+        .then(function (results) {
+          if (cancelled) return;
+          setPresetNames(Object.assign({}, results[0], results[1]));
+        })
+        .catch(function (err) {
+          // A missing name is not worth a banner: the rows fall back to
+          // "Scene 1234" and stay editable.
+          console.warn("MosaicFilter settings: could not look up preset names", err);
+        });
+      return function () { cancelled = true; };
+    }, [loaded, sceneIdsKey, studioIdsKey]);
+
+    // An unsaved draft lives in this tab only, so leaving loses it with no
+    // undo. The guard is up only while dirty and comes down as soon as the
+    // page is clean or unmounts — an always-on listener makes the browser ask
+    // about a page with nothing unsaved.
+    useEffect(function () {
+      if (!dirty) return undefined;
+      function onBeforeUnload(event) {
+        event.preventDefault();
+        // Chrome and Edge only honour an empty returnValue; the browser writes
+        // the prompt itself.
+        event.returnValue = "";
+        return "";
+      }
+      window.addEventListener("beforeunload", onBeforeUnload);
+      return function () { window.removeEventListener("beforeunload", onBeforeUnload); };
+    }, [dirty]);
+
+    // Switching the edited target changes what every control below edits, so
+    // the caret goes to the "Editing: …" heading (read out on arrival) rather
+    // than staying on a row in a list that may have just changed.
+    useEffect(function () {
+      if (!focusHeadingRef.current) return;
+      focusHeadingRef.current = false;
+      const node = headingRef.current;
+      if (!node || typeof node.focus !== "function") return;
+      try {
+        node.focus({ preventScroll: false });
+      } catch (err) {
+        node.focus();
+      }
+    }, [target]);
+
+    /** Switch the edited layer, announce it, and move the caret to the heading. */
+    function chooseTarget(next) {
+      setTarget(next);
+      setAnnouncement("Editing " + targetLabel(next) + ".");
+      focusHeadingRef.current = true;
+    }
 
     function retryLoad() {
       // Clear the old error so the page shows Loading, then re-run the load
@@ -178,9 +371,30 @@
         return next;
       });
       if (target.kind === kind && String(target.id) === String(id)) {
-        setTarget({ kind: "default", id: null });
+        // Deleting the layer being edited drops back to the global default:
+        // same announcement and focus move as any other target switch.
+        chooseTarget({ kind: "default", id: null });
       }
       setDirty(true);
+    }
+
+    // Throw the draft away and go back to the last loaded/saved config — the
+    // only way out of a bad edit today is reloading the page, which also
+    // loses the layer you were on.
+    function discard() {
+      if (!savedRef.current) return;
+      const restored = normalizeConfig(JSON.parse(savedRef.current));
+      setConfig(restored);
+      setDirty(false);
+      setSaveError(null);
+      // A preset deleted (or created) in the draft is gone after the discard,
+      // so a target that pointed at it cannot stay there.
+      if (target.kind === "scene" && !restored.scenePresets[String(target.id)]) {
+        setTarget({ kind: "default", id: null });
+      }
+      if (target.kind === "studio" && !restored.studioPresets[String(target.id)]) {
+        setTarget({ kind: "default", id: null });
+      }
     }
 
     async function save() {
@@ -193,6 +407,8 @@
             studioPresets: Object.assign({}, normalized.studioPresets, config.studioPresets),
           };
         }, "Mosaic Filter settings");
+        // The saved state is what Discard goes back to from now on.
+        savedRef.current = JSON.stringify(config);
         setSaveError(null);
         setDirty(false);
       } catch (err) {
@@ -223,17 +439,13 @@
     function percentField(label, fieldKey, minPct, maxPct) {
       return h("label", null,
         h("span", null, label),
-        h("input", {
-          type: "number",
+        h(NumberField, {
+          label: label,
           min: minPct,
           max: maxPct,
           step: 1,
           value: Math.round(filter[fieldKey] * 100),
-          onChange: function (e) {
-            const v = parseInt(e.target.value, 10);
-            const safe = isNaN(v) ? minPct : v;
-            updateField({ [fieldKey]: clamp(safe, minPct, maxPct) / 100 });
-          },
+          onCommit: function (v) { updateField({ [fieldKey]: v / 100 }); },
         })
       );
     }
@@ -241,16 +453,13 @@
     function pixelField(label, fieldKey, min, max) {
       return h("label", null,
         h("span", null, label),
-        h("input", {
-          type: "number",
+        h(NumberField, {
+          label: label,
           min: min,
           max: max,
           step: 1,
           value: filter[fieldKey],
-          onChange: function (e) {
-            const v = parseInt(e.target.value, 10);
-            updateField({ [fieldKey]: clamp(isNaN(v) ? min : v, min, max) });
-          },
+          onCommit: function (v) { updateField({ [fieldKey]: v }); },
         })
       );
     }
@@ -315,13 +524,22 @@
       }
       return h("div", { className: "mosaic-filter-settings__preset-list" },
         keys.map(function (id) {
+          // The title when the lookup found one, the id label when it did not
+          // (a deleted scene, or a scene whose title is empty). Either way the
+          // name is a link to the scene/studio itself, in-app.
+          const name = presetNames[kind + ":" + id] || presetIdLabel(kind, id);
           return h("div", { className: "mosaic-filter-settings__preset-row", key: kind + ":" + id },
-            h("span", null, (kind === "scene" ? "Scene " : "Studio ") + id +
+            h("span", null,
+              h(Link, {
+                to: presetHref(kind, id),
+                className: "mosaic-filter-settings__preset-link",
+                title: "Open " + name,
+              }, name),
               " · " + map[id].filters.length + (map[id].filters.length === 1 ? " filter" : " filters")),
             h("button", {
               type: "button",
               className: "mosaic-filter-settings__button",
-              onClick: function () { setTarget({ kind: kind, id: id }); },
+              onClick: function () { chooseTarget({ kind: kind, id: id }); },
             }, "Edit"),
             h("button", {
               type: "button",
@@ -335,6 +553,14 @@
 
     return h("div", { className: "mosaic-filter-settings", "data-mosaic-filter-ui": "true" },
       h("h1", null, "Mosaic Filter"),
+      // The target switch is announced here: the heading below is where the
+      // caret goes, but a heading that only changes text is not read out.
+      h("p", {
+        className: "mosaic-filter-settings__sr",
+        role: "status",
+        "aria-live": "polite",
+        "aria-atomic": "true",
+      }, announcement),
       h("p", { className: "mosaic-filter-settings__intro" },
         "Region-level redaction for any scene. A layer can hold several independent filters; ",
         "presets resolve scene > studio > global default. ",
@@ -342,12 +568,15 @@
       ),
 
       h("section", { className: "mosaic-filter-settings__section" },
-        h("h2", null, "Editing: " + targetLabel(target)),
+        // Focusable so a target switch can put the caret on it (tabIndex -1 is
+        // programmatic-only: it adds no stop to the Tab order).
+        h("h2", { ref: headingRef, tabIndex: -1, className: "mosaic-filter-settings__target" },
+          "Editing: " + targetLabel(target)),
         target.kind !== "default"
           ? h("button", {
               type: "button",
               className: "mosaic-filter-settings__button",
-              onClick: function () { setTarget({ kind: "default", id: null }); },
+              onClick: function () { chooseTarget({ kind: "default", id: null }); },
             }, "Back to global default")
           : null,
 
@@ -466,10 +695,18 @@
             disabled: !dirty,
             onClick: save,
           }, "Save"),
+          // The way back out of a bad edit without reloading the page (which
+          // would also lose the layer being edited).
+          h("button", {
+            type: "button",
+            className: "mosaic-filter-settings__button",
+            disabled: !dirty,
+            onClick: discard,
+          }, "Discard"),
           dirty
             ? h("span", { className: "mosaic-filter-settings__hint" }, "Unsaved changes")
             : null,
-          saveError ? h("span", { className: "mosaic-filter-settings__error" }, saveError) : null
+          saveError ? h("span", { className: "mosaic-filter-settings__error", role: "alert" }, saveError) : null
         )
       )
     );

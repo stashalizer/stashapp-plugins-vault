@@ -11,7 +11,14 @@
  * persisted on every keystroke could tag a batch of scenes before the user
  * finished typing. The draft is compared to the last saved state as JSON, so a
  * switch flip and a path edit both count, and undoing an edit goes back to
- * "clean" rather than leaving the save bar stuck.
+ * "clean" rather than leaving the save bar stuck. A dirty draft raises the
+ * browser's `beforeunload` prompt — it lives in this page and nowhere else.
+ *
+ * A rule that has just been added is a blank form, not an error: its validation
+ * message waits for the first edit or for Save (the `pristine` map), so
+ * "Add a folder rule" does not answer with a red alert. Add and Delete move the
+ * caret — into the new rule's name field, or to the neighbouring rule, or to
+ * the Add button when the list is empty — instead of dropping it on <body>.
  *
  * Two things this page owes the user that a plain form does not:
  *
@@ -56,6 +63,22 @@
   }
 
   var PLUGIN_ROUTE = S.ROUTE;
+
+  /** The id the "Add a folder rule" button carries, for the caret to land on. */
+  var ADD_RULE_ID = "fp-add-rule";
+
+  /**
+   * Put the caret somewhere. Silent when the node is not there: the page can be
+   * gone by the time an effect runs (a route change with a save in flight), and
+   * moving focus must never be the thing that throws.
+   */
+  function focusById(id) {
+    if (typeof document === "undefined" || !document || typeof document.getElementById !== "function") return false;
+    var node = document.getElementById(id);
+    if (!node || typeof node.focus !== "function") return false;
+    node.focus();
+    return true;
+  }
 
   // --- draft <-> config ---------------------------------------------------
 
@@ -139,20 +162,48 @@
   function Checkbox(props) {
     return h(
       "label",
-      { className: "fp-switch", title: props.title || null },
+      { className: "fp-switch" },
       h("input", {
         type: "checkbox",
         checked: !!props.checked,
         disabled: !!props.disabled,
-        // An empty label (the per-rule switch) would otherwise be named only by
-        // the `<label title>` fallback, which is a Chrome behaviour rather than
-        // a promise the other engines make.
+        // An empty label (the per-rule switch) leaves the label with nothing
+        // in it, so the checkbox needs its own name — a `<label title>`
+        // fallback is a Chrome behaviour, not a promise the other engines make.
         "aria-label": props.ariaLabel || undefined,
+        // The sentence that says what the switch does is a real element on the
+        // page, not a `title` tooltip: `aria-describedby` is what lets a screen
+        // reader — and a touch screen, which has no hover at all — reach it.
+        "aria-describedby": props.describedBy || undefined,
         onChange: function (event) {
           props.onChange(!!(event.target && event.target.checked));
         },
       }),
       h("span", { className: "fp-switch__label" }, props.label)
+    );
+  }
+
+  /**
+   * A switch with its consequence written underneath.
+   *
+   * `title` was the only place the effect of "Off" was ever stated, and a
+   * tooltip is invisible to a finger and to a keyboard. The sentence is text
+   * now, and the checkbox points at it with `aria-describedby` — outside the
+   * `<label>` on purpose, so it is a description rather than part of the
+   * switch's accessible name.
+   */
+  function Switch(props) {
+    var id = "fp-switch-" + props.name + "-hint";
+    return h(
+      "div",
+      { className: "fp-switch-item" },
+      h(Checkbox, {
+        label: props.label,
+        checked: !!props.checked,
+        describedBy: id,
+        onChange: props.onChange,
+      }),
+      h("p", { className: "fp-hint fp-switch__hint", id: id }, props.hint)
     );
   }
 
@@ -197,6 +248,12 @@
       props.onChange(Object.assign({}, rule, patch));
     };
 
+    // The sentence below the header is the rule's description: `aria-describedby`
+    // on the name field and on the rule's own switch both point at it, so it is
+    // read out wherever the rule is met. It is text, not a `title`: the switch
+    // used to explain itself only in a tooltip no touch screen can show.
+    var hintId = "fp-" + rule.id + "-hint";
+
     return h(
       "article",
       { className: "fp-rule" + (rule.enabled ? "" : " fp-rule--off"), "data-rule-id": rule.id },
@@ -206,18 +263,20 @@
         h(Checkbox, {
           label: "",
           ariaLabel: "Enable this rule",
+          describedBy: hintId,
           checked: rule.enabled,
-          title: "Switch this rule off without deleting it",
           onChange: function (value) {
             update({ enabled: value });
           },
         }),
         h("input", {
+          id: "fp-" + rule.id + "-name",
           className: "fp-input fp-rule__name",
           type: "text",
           value: rule.name,
           placeholder: "Name (optional) — BGM, JAV, phone clips",
           "aria-label": "Rule name",
+          "aria-describedby": hintId,
           onChange: function (event) {
             update({ name: event.target.value });
           },
@@ -232,6 +291,11 @@
           },
           "Delete"
         )
+      ),
+      h(
+        "p",
+        { className: "fp-hint fp-rule__hint", id: hintId },
+        "Switch off to pause this rule without deleting it — its folders, tags, performers and studio stay as typed."
       ),
       h(Field, {
         id: rule.id + "-paths",
@@ -548,6 +612,21 @@
     var saving = savingPair[0];
     var setSaving = savingPair[1];
 
+    // Rules added on this page and not edited yet, by id. A rule that has just
+    // been added is a blank form, not a mistake: its validation message is
+    // withheld until the first edit or a Save, whichever comes first (FP-6).
+    var pristinePair = useState({});
+    var pristine = pristinePair[0];
+    var setPristine = pristinePair[1];
+
+    // Where the caret belongs after the next render: a new rule's name field
+    // after Add, the neighbouring rule or the Add button after Delete. A
+    // handler cannot focus a node React has not rendered yet, so the handler
+    // only names the target and this effect moves the caret once it exists.
+    var focusPair = useState(null);
+    var focusTarget = focusPair[0];
+    var setFocusTarget = focusPair[1];
+
     // The save bar floats over the page, so the page has to reserve exactly its
     // height or the last row ends up underneath it. A constant cannot do that:
     // the bar grows when the status message wraps, and 96px was a guess that
@@ -590,11 +669,35 @@
     };
 
     var errors = draft ? S.validateConfig(fromDraft(draft)) : {};
-    var errorCount = Object.keys(errors).length;
+
+    // FP-6: a rule that has just been added is a blank form, not an error yet.
+    // Its message is withheld until the rule is edited or Save is pressed, so
+    // "Add a folder rule" does not answer with a red alert before the user has
+    // typed anything. Everything already on the page — a rule loaded from the
+    // server, a rule that was edited — is validated as before.
+    var shownErrors = {};
+    var withheld = 0;
+    Object.keys(errors).forEach(function (id) {
+      if (pristine[id]) withheld += 1;
+      else shownErrors[id] = errors[id];
+    });
+
+    var errorCount = Object.keys(shownErrors).length;
     var dirty = !!draft && !!savedRef.current && !sameDraft(draft, savedRef.current);
 
     var save = function () {
-      if (!draft || loadError || errorCount > 0) return;
+      if (!draft || loadError) return;
+
+      // A blank rule that was never touched: Save is the moment it stops being
+      // a form and becomes a rule with a problem. Nothing is written; the
+      // withheld messages are revealed and the bar says how many there are.
+      if (withheld > 0) {
+        setPristine({});
+        setMessage(null);
+        return;
+      }
+
+      if (errorCount > 0) return;
       setSaving(true);
       setMessage(null);
 
@@ -613,6 +716,8 @@
         setDraft(stored);
         setConfig(Store.get());
         savedRef.current = stored;
+        // The stored rules are the baseline now, so none of them is "new".
+        setPristine({});
         setMessage({
           kind: "ok",
           text: "Saved. The next scan applies it — for what is already in the library, run Settings > Tasks > Apply folder profiles.",
@@ -623,12 +728,22 @@
     var discard = function () {
       if (!savedRef.current) return;
       setDraft(savedRef.current);
+      // The draft is the stored one again: no rule on the page is new.
+      setPristine({});
       setMessage(null);
     };
 
     var addRule = function () {
       if (!draft) return;
-      setDraft(Object.assign({}, draft, { rules: draft.rules.concat([emptyRule()]) }));
+      var rule = emptyRule();
+      setDraft(Object.assign({}, draft, { rules: draft.rules.concat([rule]) }));
+      // Marked pristine here rather than by comparing drafts: the flag means
+      // "added in this session and not edited yet", which a diff cannot tell
+      // from a rule that was loaded with the config.
+      var nextPristine = Object.assign({}, pristine);
+      nextPristine[rule.id] = true;
+      setPristine(nextPristine);
+      setFocusTarget("fp-" + rule.id + "-name");
     };
 
     var updateRule = function (index, next) {
@@ -636,13 +751,32 @@
       var rules = draft.rules.slice();
       rules[index] = next;
       setDraft(Object.assign({}, draft, { rules: rules }));
+      // The first edit ends the grace period: from here the rule is validated
+      // like every other one, so a rule with a tag and no folder says so.
+      if (pristine[next.id]) {
+        var cleared = Object.assign({}, pristine);
+        delete cleared[next.id];
+        setPristine(cleared);
+      }
     };
 
     var removeRule = function (index) {
       if (!draft) return;
+      var removed = draft.rules[index];
       var rules = draft.rules.slice();
       rules.splice(index, 1);
       setDraft(Object.assign({}, draft, { rules: rules }));
+      if (removed && pristine[removed.id]) {
+        var cleared = Object.assign({}, pristine);
+        delete cleared[removed.id];
+        setPristine(cleared);
+      }
+      // The caret goes to the rule that slid into the deleted one's place, or
+      // to the one above it, or to the Add button when the list is empty. A
+      // Delete that throws focus at <body> makes a keyboard user start over
+      // from the top of the page.
+      var neighbour = rules[index] || rules[index - 1];
+      setFocusTarget(neighbour ? "fp-" + neighbour.id + "-name" : ADD_RULE_ID);
     };
 
     var setOption = function (key, value) {
@@ -681,9 +815,50 @@
       };
     }, []);
 
+    // Move the caret once the node exists. The handler only named the target:
+    // a rule added in a click handler is not in the DOM until React has
+    // rendered it, so a focus() there would find nothing. The target is
+    // cleared after use, so the same id can be focused again later.
+    useEffect(function () {
+      if (!focusTarget) return;
+      setFocusTarget(null);
+      focusById(focusTarget);
+    }, [focusTarget]);
+
+    // An unsaved draft lives in this page only, so leaving it loses the edit
+    // with no undo. The guard is up only while there is something to lose and
+    // comes down as soon as the draft is clean again or the page unmounts — an
+    // always-on listener makes the browser ask about a page with nothing
+    // unsaved. (This is the browser's own prompt: Stash's in-app route changes
+    // are react-router transitions that a plugin cannot block, so a navigation
+    // inside the app is still silent. Nothing is written until Save, so the
+    // stored rules are never at risk from it.)
+    useEffect(function () {
+      if (!dirty) return undefined;
+      var onUnload = function (event) {
+        event.preventDefault();
+        // Chrome and Edge only honour an empty returnValue; the browser writes
+        // the prompt itself and the string is never shown to anyone.
+        event.returnValue = "";
+        return "";
+      };
+      window.addEventListener("beforeunload", onUnload);
+      return function () {
+        window.removeEventListener("beforeunload", onUnload);
+      };
+    }, [dirty]);
+
     // Reserve exactly the bar's height. It is a measurement rather than a
     // constant because the bar grows when the status message wraps, and the
     // page below it must clear whatever it ended up being.
+    //
+    // The dependency is the bar's presence, not the draft: the bar is rendered
+    // only while there is something to save, so `[]` would measure a missing
+    // node for the life of the page — while no dependency list at all rebuilt
+    // the observer after every keystroke. One boolean buys one observer per
+    // appearance of the bar, and the observer itself follows a message that
+    // wraps to a second line.
+    var barVisible = dirty || !!message;
     useEffect(function () {
       var node = barRef.current;
       if (!node) {
@@ -705,7 +880,7 @@
       }
 
       return undefined;
-    });
+    }, [barVisible]);
 
     if (!draft) {
       return h(
@@ -735,7 +910,7 @@
       return h(RuleCard, {
         key: rule.id,
         rule: rule,
-        error: errors[rule.id],
+        error: shownErrors[rule.id],
         onChange: function (next) {
           updateRule(index, next);
         },
@@ -771,25 +946,28 @@
         h(
           "div",
           { className: "fp-switches" },
-          h(Checkbox, {
+          h(Switch, {
+            name: "enabled",
             label: "Apply profiles on scan",
-            title: "Off means nothing is written at all, including the backfill task.",
+            hint: "Off means nothing is written at all, including the backfill task.",
             checked: draft.enabled,
             onChange: function (value) {
               setOption("enabled", value);
             },
           }),
-          h(Checkbox, {
+          h(Switch, {
+            name: "overwriteStudio",
             label: "Replace an existing studio",
-            title: "Off: a studio a human picked is kept and the profile only fills an empty one.",
+            hint: "Off: a studio a human picked is kept and the profile only fills an empty one.",
             checked: draft.overwriteStudio,
             onChange: function (value) {
               setOption("overwriteStudio", value);
             },
           }),
-          h(Checkbox, {
+          h(Switch, {
+            name: "overwritePerformers",
             label: "Replace existing performers",
-            title: "Off: the profile's performers are added to whatever is already there.",
+            hint: "Off: the profile's performers are added to whatever is already there.",
             checked: draft.overwritePerformers,
             onChange: function (value) {
               setOption("overwritePerformers", value);
@@ -810,25 +988,28 @@
         h(
           "div",
           { className: "fp-switches" },
-          h(Checkbox, {
+          h(Switch, {
+            name: "detectPerformers",
             label: "Performers",
-            title: "A folder named exactly like a performer adds that performer.",
+            hint: "A folder named exactly like a performer adds that performer.",
             checked: draft.detect.performers,
             onChange: function (value) {
               setDetect("performers", value);
             },
           }),
-          h(Checkbox, {
+          h(Switch, {
+            name: "detectStudios",
             label: "Studios",
-            title: "A folder named exactly like a studio sets it. A scene has one studio, so the deepest matching folder wins.",
+            hint: "A folder named exactly like a studio sets it. A scene has one studio, so the deepest matching folder wins.",
             checked: draft.detect.studios,
             onChange: function (value) {
               setDetect("studios", value);
             },
           }),
-          h(Checkbox, {
+          h(Switch, {
+            name: "detectFilename",
             label: "The file name too",
-            title: "Off by default: a file name is far more likely to carry a word that happens to be a name.",
+            hint: "Off by default: a file name is far more likely to carry a word that happens to be a name.",
             checked: draft.detect.filename,
             onChange: function (value) {
               setDetect("filename", value);
@@ -871,7 +1052,7 @@
           : h("div", { className: "fp-rules" }, ruleNodes),
         h(
           "button",
-          { type: "button", className: "fp-btn fp-btn--add", onClick: addRule },
+          { type: "button", id: ADD_RULE_ID, className: "fp-btn fp-btn--add", onClick: addRule },
           "Add a folder rule"
         )
       ),
@@ -889,7 +1070,7 @@
         "Existing scenes, images and galleries are not touched by a scan. Settings > Tasks has two runs for them: \u201cPreview folder profiles\u201d (dry run, writes nothing) and \u201cApply folder profiles to the library\u201d. A task reports its counts in Settings > Logs — the lines start with FolderProfiles — and those lines are written at info level, so a log level of warn or error hides them."
       ),
 
-      dirty || message
+      barVisible
         ? h(
             "div",
             {

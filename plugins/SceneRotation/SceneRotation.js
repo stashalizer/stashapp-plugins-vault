@@ -57,8 +57,15 @@
  *   plugins' overlays. Its position is stored as a fraction of the player box
  *   in localStorage (a few dozen bytes in the browser profile, never on the
  *   Stash side), clamped so it cannot be dragged out of reach, and applied on
- *   every resize and fullscreen switch. Double-clicking the grip puts it back
- *   in the corner.
+ *   every resize and fullscreen switch. Double-clicking the grip — or pressing
+ *   Enter on it — puts it back in its default corner: bottom-left, above
+ *   Stash's control bar. That corner is deliberate: top-right is where
+ *   QuestingAdventurer's panel sits by default (same 8px inset, same z-index),
+ *   so an overlay bar there was simply covered.
+ *
+ *   Keys, when focus is inside the cluster: R rotates 90° clockwise, Shift+R
+ *   counter-clockwise, 0 clears the rotation. They are handled here and stop
+ *   propagating, so videojs's own key handling never sees them.
  *
  * - The scale factor mirrors the element's own `object-fit`. A 90/270 turn
  *   swaps the footprint, so the picture no longer fills the box: with
@@ -105,9 +112,12 @@
   // none at all).
   var SAVE_DEBOUNCE_MS = 500;
   // Control cluster: where it was last dragged to, and the inset of the default
-  // (top-right) position.
+  // (bottom-left) position.
   var BAR_POS_KEY = "SceneRotation.barPos";
   var BAR_INSET = 8;
+  // Bottom strip kept clear for Stash's videojs control bar: the default spot
+  // sits above it, so the bar never lands on top of the play button.
+  var CONTROL_BAR_RESERVED = 44;
   // Where the controls live: inside Stash's Filters tab (default — it is a rare
   // operation and should not sit on top of the picture), floating on the player,
   // or nowhere.
@@ -1020,17 +1030,21 @@
     }
   }
 
-  // Top-right with a small inset, opposite the videojs control bar.
+  // Bottom-left with a small inset, above the videojs control bar. It used to
+  // be top-right — the corner QuestingAdventurer's panel takes by default, at
+  // the same 8px inset and the same z-index, so an overlay bar was covered by
+  // it. Bottom-left is free on a scene page and the reserved strip keeps it
+  // off the play/pause row; on a player too short for both, y clamps to 0.
   function defaultBarPos() {
     var player = getPlayer();
-    if (!player) return { x: 1, y: 0 };
+    if (!player) return { x: 0, y: 1 };
     var width = player.clientWidth || 1;
     var height = player.clientHeight || 1;
     var barW = bar ? bar.offsetWidth : 96;
     var barH = bar ? bar.offsetHeight : 28;
     return {
-      x: Math.max(0, Math.min(1, (width - barW - BAR_INSET) / width)),
-      y: Math.max(0, Math.min(1, BAR_INSET / height)),
+      x: Math.max(0, Math.min(1, BAR_INSET / width)),
+      y: Math.max(0, Math.min(1, (height - barH - BAR_INSET - CONTROL_BAR_RESERVED) / height)),
     };
   }
 
@@ -1067,6 +1081,9 @@
     var top = Math.min(Math.max(0, Math.round(pos.y * height)), maxTop);
     bar.style.left = left + "px";
     bar.style.top = top + "px";
+    // The stylesheet's pre-JS fallback is bottom-anchored; an inline top plus a
+    // CSS bottom would stretch the cluster, so the inline position clears it.
+    bar.style.bottom = "auto";
   }
 
   function onGripDown(event) {
@@ -1162,6 +1179,39 @@
     placeBar();
   }
 
+  // Keyboard rotation. The buttons are real buttons, so Enter/Space already
+  // work on them; this adds the two things a pointer could do that a keyboard
+  // could not — rotate without tabbing to a specific arrow, and clear the
+  // angle — plus Enter/Space on the grip resets its position (its dblclick
+  // twin). The event stops here: videojs listens on the player and would
+  // otherwise act on the same key.
+  function rotateBy(delta) {
+    set((state.deg + delta + 360) % 360);
+  }
+
+  function onBarKeyDown(event) {
+    if (event.altKey || event.ctrlKey || event.metaKey) return;
+    var key = event.key;
+    if (key === "r" || key === "R") {
+      event.preventDefault();
+      event.stopPropagation();
+      rotateBy(event.shiftKey ? 270 : 90);
+      return;
+    }
+    if (key === "0") {
+      event.preventDefault();
+      event.stopPropagation();
+      set(0);
+    }
+  }
+
+  function onGripKeyDown(event) {
+    if (event.key !== "Enter" && event.key !== " ") return;
+    event.preventDefault();
+    event.stopPropagation();
+    resetBarPos();
+  }
+
   function onBarClick(event) {
     // Everything inside the cluster belongs to the cluster, not to the player:
     // videojs toggles playback on click, and without this a click on the badge
@@ -1204,8 +1254,9 @@
         CONTROLS_MARKUP;
     } else {
       bar.innerHTML =
-        '<span class="scene-rotation-bar__grip" aria-hidden="true"' +
-        ' title="Drag to move · double-click to reset the position">⠿</span>' + CONTROLS_MARKUP;
+        '<span class="scene-rotation-bar__grip" role="button" tabindex="0"' +
+        ' aria-label="Move the rotation bar. Press Enter to reset its position"' +
+        ' title="Drag to move · double-click (or press Enter) to reset the position">⠿</span>' + CONTROLS_MARKUP;
       var grip = bar.querySelector(".scene-rotation-bar__grip");
       if (grip) {
         grip.addEventListener("pointerdown", onGripDown);
@@ -1214,12 +1265,17 @@
           event.stopPropagation();
           resetBarPos();
         });
+        // The keyboard twin of the double-click: the grip is in the tab order.
+        grip.addEventListener("keydown", onGripKeyDown);
       }
       bar.addEventListener("pointermove", onGripMove);
       bar.addEventListener("pointerup", onGripUp);
       bar.addEventListener("pointercancel", onGripUp);
     }
     bar.addEventListener("click", onBarClick);
+    bar.addEventListener("keydown", onBarKeyDown);
+    // Tells assistive tech which keys the cluster answers to (both modes).
+    bar.setAttribute("aria-keyshortcuts", "R Shift+R 0");
     barMode = mode;
   }
 
@@ -1656,6 +1712,8 @@
     resetBar: resetBarPos,
     // Where the controls live: "filters" (inside Stash's Filters tab, default),
     // "overlay" (floating on the player, draggable) or "off" (console only).
+    // Settings > Tools has the same three choices (SceneRotationSettings.js);
+    // this stays the API for scripts and the console.
     placement: function (mode) {
       if (mode === undefined) return placement;
       placement = mode === "overlay" || mode === "off" ? mode : "filters";

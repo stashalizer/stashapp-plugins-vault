@@ -30,6 +30,15 @@
     return;
   }
 
+  // The pure half of the cover extractor (stream URL choice, jsmediatags error
+  // classification, the result sentence) lives in AudioSupportShared so it can
+  // be unit-tested without a DOM — see tests/audio-support-covers.test.mjs.
+  const shared = window.AudioSupportShared;
+  if (!shared) {
+    console.error("AudioSupport settings: AudioSupportShared did not load; the page is not registered.");
+    return;
+  }
+
   const React = PluginApi.React;
   const h = React.createElement;
   const { useState, useEffect, useMemo, useCallback, useRef } = React;
@@ -244,39 +253,63 @@
     return result && result.data ? result.data.tagCreate : null;
   }
 
-  async function findAudioScenes(tagId) {
-    const result = await apolloClient.query({
-      query: GQL.FindScenesDocument,
-      variables: {
-        filter: { per_page: 500, sort: "title" },
-        scene_filter: {
-          tags: { value: [tagId], modifier: "INCLUDES" },
-        },
-      },
-      fetchPolicy: "no-cache",
-    });
-    return (result && result.data && result.data.findScenes && result.data.findScenes.scenes) || [];
+  // ---------------------------------------------------------------------------
+  // Paged scene reads
+  // ---------------------------------------------------------------------------
+
+  // `findScenes` answers one page at a time, and a single `per_page: 500` read
+  // silently cut the library off at 500: the By Tag grid and both cover tasks
+  // only ever saw the first page. This walks the pages instead, on a pinned
+  // `sort: "title", direction: "ASC"` — a stable slice is what keeps a row from
+  // being read twice or skipped between pages — and stops at a ceiling that is
+  // far above a real audio library.
+  //
+  // `truncated` is reported rather than guessed: the caller can say "showing
+  // the first N" instead of quietly showing part of a list.
+  const SCENE_PAGE_SIZE = 500;
+  const SCENE_PAGE_MAX = 20;
+
+  async function fetchAllScenes(sceneFilter) {
+    const scenes = [];
+    let count = 0;
+    for (let page = 1; page <= SCENE_PAGE_MAX; page += 1) {
+      const variables = {
+        filter: { per_page: SCENE_PAGE_SIZE, page: page, sort: "title", direction: "ASC" },
+      };
+      if (sceneFilter) variables.scene_filter = sceneFilter;
+
+      const result = await apolloClient.query({
+        query: GQL.FindScenesDocument,
+        variables: variables,
+        fetchPolicy: "no-cache",
+      });
+      const findScenes = result && result.data ? result.data.findScenes : null;
+      if (typeof findScenes.count === "number") count = findScenes.count;
+      const rows = (findScenes && findScenes.scenes) || [];
+      for (let i = 0; i < rows.length; i += 1) scenes.push(rows[i]);
+      if (rows.length < SCENE_PAGE_SIZE) {
+        return { scenes: scenes, count: count, truncated: false };
+      }
+    }
+    return { scenes: scenes, count: count, truncated: count > scenes.length };
   }
 
-  // Find audio-tagged scenes that have no cover blob. Uses the server-side
+  // Every scene carrying the audio tag: `{ scenes, count, truncated }`.
+  async function findAudioScenes(tagId) {
+    return fetchAllScenes({ tags: { value: [tagId], modifier: "INCLUDES" } });
+  }
+
+  // Audio-tagged scenes that have no cover blob. Uses the server-side
   // `is_missing: "cover"` filter (maps to `scenes.cover_blob IS NULL` in
   // pkg/sqlite/scene_filter.go). Do NOT filter on `paths.screenshot` client-side:
   // the Stash resolver unconditionally builds a screenshot URL for every scene
   // (it serves a default placeholder image when no cover blob exists), so a
   // truthy `paths.screenshot` does NOT imply a cover exists.
   async function findAudioScenesMissingCover(tagId) {
-    const result = await apolloClient.query({
-      query: GQL.FindScenesDocument,
-      variables: {
-        filter: { per_page: 500, sort: "title" },
-        scene_filter: {
-          tags: { value: [tagId], modifier: "INCLUDES" },
-          is_missing: "cover",
-        },
-      },
-      fetchPolicy: "no-cache",
+    return fetchAllScenes({
+      tags: { value: [tagId], modifier: "INCLUDES" },
+      is_missing: "cover",
     });
-    return (result && result.data && result.data.findScenes && result.data.findScenes.scenes) || [];
   }
 
   // Count scenes matching a filter without pulling the rows. `per_page: 1`
@@ -348,36 +381,101 @@
   // ID3 embedded cover extraction
   // ---------------------------------------------------------------------------
 
+  // jsmediatags 3.9.7, pinned to one immutable URL on the publisher's CDN.
+  //
+  // The URL this used to carry — cdnjs .../jsmediatags/3.9.7/jsmediatags.min.js
+  // — answers 404: cdnjs does not host 3.9.7 at all (its newest is 3.9.5), so
+  // the extractor could never load its parser on any install. unpkg serves the
+  // package as published, at /dist/ rather than /build/.
+  //
+  // The hash is the sha384 of the file as actually downloaded from that URL
+  // (2026-12-16; the same build's sha256 matches the one unpkg reports in its
+  // own metadata), so a changed byte anywhere is refused by the browser
+  // instead of being executed with this page's origin. A cross-origin script
+  // can only be integrity-checked when it is fetched with CORS, which unpkg
+  // answers with `Access-Control-Allow-Origin: *`.
+  const JSMEDIATAGS_URL = "https://unpkg.com/jsmediatags@3.9.7/dist/jsmediatags.min.js";
+  const JSMEDIATAGS_INTEGRITY = "sha384-/HtQsmr4qprqyW2pdIdKjGKdCqYIP6GwQslxLlyxwmYquLZM/SQ1+1sVQbuZyxGH";
+
+  // One load per page: two clicks on the button must not append two <script>
+  // elements, and a failed load has to be retryable (the rejected promise is
+  // cleared so the next call tries again).
+  let jsMediaTagsPromise = null;
+
   function loadJsMediaTags() {
-    return new Promise(function (resolve, reject) {
-      if (window.jsmediatags) { resolve(); return; }
+    if (window.jsmediatags) return Promise.resolve();
+    if (jsMediaTagsPromise) return jsMediaTagsPromise;
+
+    jsMediaTagsPromise = new Promise(function (resolve, reject) {
       const script = document.createElement("script");
-      script.src = "https://cdnjs.cloudflare.com/ajax/libs/jsmediatags/3.9.7/jsmediatags.min.js";
-      script.onload = function () { resolve(); };
-      script.onerror = function () { reject(new Error("Failed to load jsmediatags from CDN")); };
+      script.src = JSMEDIATAGS_URL;
+      script.integrity = JSMEDIATAGS_INTEGRITY;
+      script.crossOrigin = "anonymous";
+      script.referrerPolicy = "no-referrer";
+      script.onload = function () {
+        // SRI that fails never reaches onload, so this only guards a script
+        // that loaded and did not define anything.
+        if (window.jsmediatags) resolve();
+        else reject(new Error("jsmediatags loaded but registered nothing"));
+      };
+      script.onerror = function () {
+        if (script.parentNode) script.parentNode.removeChild(script);
+        reject(new Error("Failed to load jsmediatags (network or integrity check)"));
+      };
       document.head.appendChild(script);
+    }).catch(function (err) {
+      jsMediaTagsPromise = null;
+      throw err;
     });
+
+    return jsMediaTagsPromise;
   }
 
-  function extractCoverFromScene(sceneId) {
-    return new Promise(function (resolve, reject) {
-      window.jsmediatags.read("/scene/" + sceneId + "/stream", {
+  /**
+   * One scene's embedded art, as an outcome rather than a bare data URL.
+   *
+   * The URL comes from `shared.coverStreamUrl(scene)` — Stash's own
+   * `paths.stream`, which already carries the `?apikey=` an authenticated
+   * install needs. The old hand-built "/scene/<id>/stream" got a 401 there
+   * and the 401 was then counted as "no embedded art".
+   *
+   * Resolves (never rejects) with `{ outcome, detail?, dataUrl?, fallback }`
+   * where outcome is `cover`, `noart`, `unsupported`, or one of the failure
+   * reasons the summary reports.
+   */
+  function extractCoverFromScene(scene) {
+    const target = shared.coverStreamUrl(scene);
+    if (!target.url) {
+      return Promise.resolve({ outcome: "parse", detail: "the scene has no id", fallback: true });
+    }
+
+    return new Promise(function (resolve) {
+      window.jsmediatags.read(target.url, {
         onSuccess: function (tag) {
-          const picture = tag.tags && tag.tags.picture;
-          if (!picture || !picture.data || !picture.format) { resolve(null); return; }
+          const picture = tag && tag.tags && tag.tags.picture;
+          const data = picture && picture.data;
+          if (!picture || !data || !picture.format) {
+            resolve({ outcome: "noart", fallback: target.fallback });
+            return;
+          }
           let binary = "";
-          const data = picture.data;
           for (let i = 0; i < data.length; i++) {
             binary += String.fromCharCode(data[i]);
           }
           try {
             const base64 = window.btoa(binary);
-            resolve("data:" + picture.format + ";base64," + base64);
+            resolve({
+              outcome: "cover",
+              dataUrl: "data:" + picture.format + ";base64," + base64,
+              fallback: target.fallback,
+            });
           } catch (e) {
-            reject(e);
+            resolve({ outcome: "parse", detail: "the picture data could not be encoded", fallback: target.fallback });
           }
         },
-        onError: function (err) { reject(err); }
+        onError: function (err) {
+          resolve(Object.assign({ fallback: target.fallback }, shared.coverOutcomeFromError(err)));
+        },
       });
     });
   }
@@ -415,6 +513,59 @@
     ctx.fillText("\u266b", size / 2, size / 2 + size * 0.02);
 
     return canvas.toDataURL("image/png");
+  }
+
+  // --- batch cover work ----------------------------------------------------
+
+  // Every scene gets the same 640×640 placeholder, so building it once per run
+  // and reusing the data URL is the same picture as before — but without 499
+  // more canvas encodes (each one a 5–15 ms synchronous toDataURL on the main
+  // thread).
+  let defaultCoverCache = null;
+  function cachedDefaultCover() {
+    if (!defaultCoverCache) defaultCoverCache = generateDefaultCover(640);
+    return defaultCoverCache;
+  }
+
+  /**
+   * Progress text without a render per scene.
+   *
+   * The cover loops called `setCoverProgress(...)` once per scene, so a 500
+   * scene batch re-rendered the whole settings page 500 times. This keeps the
+   * newest text and hands it over at most once per `interval` (trailing, so the
+   * last message is never lost), and `flush()` pushes the final text out when
+   * the loop ends.
+   */
+  function createProgressThrottle(emit, intervalMs) {
+    const interval = intervalMs || 100;
+    let lastAt = 0;
+    let pending = null;
+    let timer = 0;
+
+    function flushNow() {
+      timer = 0;
+      if (pending === null) return;
+      lastAt = Date.now();
+      const text = pending;
+      pending = null;
+      emit(text);
+    }
+
+    return {
+      set: function (text) {
+        pending = text;
+        if (timer) return;
+        const wait = Math.max(0, interval - (Date.now() - lastAt));
+        timer = window.setTimeout(flushNow, wait);
+      },
+      flush: function () {
+        if (timer) {
+          window.clearTimeout(timer);
+          timer = 0;
+        }
+        flushNow();
+      },
+    };
   }
 
   // ---------------------------------------------------------------------------
@@ -1675,8 +1826,38 @@
         )
       ),
       props.coverProgress
-        ? h("div", { className: "audio-support-settings__progress audio-support-settings__progress--center" }, props.coverProgress)
-        : null
+        ? h(
+            "div",
+            { className: "audio-support-settings__progress audio-support-settings__progress--center", "aria-hidden": "true" },
+            props.coverProgress
+          )
+        : null,
+      // A batch of up to a few thousand writes runs without a way to stop it
+      // unless one is offered: Cancel sets the flag the loop checks between
+      // scenes (it finishes the scene in hand, it does not abandon a write).
+      props.batch
+        ? h(
+            "div",
+            { className: "audio-support-settings__batch" },
+            h(
+              "button",
+              {
+                type: "button",
+                className: "audio-support-settings__button",
+                onClick: props.onCancelBatch,
+              },
+              "Cancel"
+            )
+          )
+        : null,
+      // What a screen reader hears: the milestones the page pushes here, plus
+      // the summary at the end. The counter above changes far too often for a
+      // live region to be readable.
+      h(
+        "p",
+        { className: "audio-support-settings__sr-only", role: "status", "aria-live": "polite" },
+        props.announcement
+      )
     );
   }
 
@@ -1822,6 +2003,16 @@
     const [coverProgress, setCoverProgress] = useState(null);
     const [generateOptions, setGenerateOptions] = useState(DEFAULT_GENERATE_OPTIONS);
     const [sceneCounts, setSceneCounts] = useState(null);
+    // True when the scene list stopped at the page ceiling: the grid then says
+    // so instead of looking like the whole library.
+    const [scenesTruncated, setScenesTruncated] = useState(false);
+    // Which batch is running ("generate" | "extract") so the Cancel button can
+    // appear, and the flag the loop checks between scenes.
+    const [batch, setBatch] = useState(null);
+    const cancelBatch = useRef(false);
+    // What a screen reader hears about the batch: milestones only. The visible
+    // counter changes far too often to be a live region.
+    const [batchAnnouncement, setBatchAnnouncement] = useState("");
     // Bumped by Retry so the init effect runs the whole chain again. Initial
     // mount uses 0; a failed init must be recoverable instead of leaving the
     // page on Loading forever.
@@ -1843,12 +2034,14 @@
           if (!mounted) return;
           setTag(existingTag);
           if (existingTag) {
-            const scenes = await findAudioScenes(existingTag.id);
+            const found = await findAudioScenes(existingTag.id);
             if (!mounted) return;
-            setAudioScenes(scenes);
-            const counts = await loadSceneCounts(existingTag.id);
-            if (!mounted) return;
-            setSceneCounts(counts);
+            setAudioScenes(found.scenes);
+            setScenesTruncated(found.truncated);
+            // No library-wide count here: it is only ever shown on the Generate
+            // tab (see the effect below), and two counts over the whole scenes
+            // table were being paid for on every visit to this page.
+            setSceneCounts(null);
           }
           setLoading(false);
         } catch (err) {
@@ -1861,6 +2054,23 @@
       init();
       return function () { mounted = false; };
     }, [reloadToken]);
+
+    // The library-wide count, fetched when the tab that shows it is opened and
+    // again after anything that changes the numbers (anything that clears
+    // `sceneCounts`). Cheap to skip: the Browse tabs never need it.
+    useEffect(function () {
+      if (activeTab !== "generate" || sceneCounts !== null || !tag) return undefined;
+      let cancelled = false;
+      loadSceneCounts(tag.id)
+        .then(function (counts) {
+          if (!cancelled) setSceneCounts(counts);
+        })
+        .catch(function (err) {
+          // A count that failed is not worth an error page: the tab still works.
+          console.warn("AudioSupport settings: could not count scenes", err);
+        });
+      return function () { cancelled = true; };
+    }, [activeTab, sceneCounts, tag]);
 
     function retryInit() {
       // Clear the old error and show Loading again; the token bump re-runs the
@@ -1883,12 +2093,16 @@
       setTag(existingTag);
       if (!existingTag) {
         setAudioScenes([]);
+        setScenesTruncated(false);
         setSceneCounts(null);
         return;
       }
-      const scenes = await findAudioScenes(existingTag.id);
-      setAudioScenes(scenes);
-      setSceneCounts(await loadSceneCounts(existingTag.id));
+      const found = await findAudioScenes(existingTag.id);
+      setAudioScenes(found.scenes);
+      setScenesTruncated(found.truncated);
+      // Invalidated, not re-read: the Generate tab fetches the counts when it is
+      // next shown (see the effect above).
+      setSceneCounts(null);
     }
 
     async function saveTagName(name) {
@@ -1962,30 +2176,65 @@
       }
       setWorking(true);
       setError(null);
-      setCoverProgress("Finding audio scenes\u2026");
+      setBatch("generate");
+      cancelBatch.current = false;
+      setBatchAnnouncement("Generating default covers");
+      // One state update per ~100 ms instead of one per scene, and a counter
+      // that lives in a ref-checked flag so Cancel can stop the loop.
+      const progress = createProgressThrottle(setCoverProgress, 100);
+      progress.set("Finding audio scenes\u2026");
       try {
         // Use the server-side `is_missing: "cover"` filter so we only generate
         // covers for scenes that actually lack a cover blob. The previous
         // client-side `!paths.screenshot` check was always false because the
         // Stash resolver unconditionally returns a screenshot URL for every
         // scene (placeholder image when no cover exists).
-        const target = await findAudioScenesMissingCover(tag.id);
-        setCoverProgress("Generating covers for " + target.length + " scene(s)\u2026");
+        const found = await findAudioScenesMissingCover(tag.id);
+        const target = found.scenes;
+        progress.set("Generating covers for " + target.length + " scene(s)\u2026");
+        // Built once for the whole run: it is the same picture every time.
+        const cover = cachedDefaultCover();
         let done = 0;
-        for (const scene of target) {
-          const dataUrl = generateDefaultCover(640);
-          await updateSceneCover(scene.id, dataUrl);
-          done += 1;
-          setCoverProgress("Generated " + done + " / " + target.length + " covers\u2026");
+        let failed = 0;
+        let cancelled = false;
+        let nextMilestone = 0.25;
+
+        for (let i = 0; i < target.length; i += 1) {
+          if (cancelBatch.current) {
+            cancelled = true;
+            break;
+          }
+          try {
+            await updateSceneCover(target[i].id, cover);
+            done += 1;
+          } catch (err) {
+            console.warn("AudioSupport: could not write the default cover for scene " + target[i].id, err);
+            failed += 1;
+          }
+          progress.set("Generated " + done + " / " + target.length + " covers\u2026");
+          if (target.length > 0 && done / target.length >= nextMilestone) {
+            setBatchAnnouncement("Generated " + done + " of " + target.length + " covers");
+            nextMilestone += 0.25;
+          }
         }
+
+        progress.flush();
         const refreshed = await findAudioScenes(tag.id);
-        setAudioScenes(refreshed);
-        setCoverProgress(null);
-        setMessage("Generated " + done + " default cover(s).");
+        setAudioScenes(refreshed.scenes);
+        setScenesTruncated(refreshed.truncated);
+        setSceneCounts(null);
+        progress.set(null);
+        let msg = "Generated " + done + " default cover" + (done === 1 ? "" : "s") +
+          " from " + target.length + " scene" + (target.length === 1 ? "" : "s") + ".";
+        if (failed > 0) msg += " " + failed + " could not be written.";
+        if (cancelled) msg += " Cancelled after " + (done + failed) + " of " + target.length + ".";
+        setBatchAnnouncement(msg);
+        setMessage(msg);
       } catch (err) {
-        setCoverProgress(null);
+        progress.set(null);
         setError("Failed to generate covers: " + String((err && err.message) || err));
       } finally {
+        setBatch(null);
         setWorking(false);
       }
     }
@@ -2058,61 +2307,107 @@
       }
       setWorking(true);
       setError(null);
-      setCoverProgress("Loading ID3 parser...");
+      setBatch("extract");
+      cancelBatch.current = false;
+      setBatchAnnouncement("Extracting embedded covers");
+      const progress = createProgressThrottle(setCoverProgress, 100);
+      progress.set("Loading ID3 parser...");
       try {
         await loadJsMediaTags();
       } catch (err) {
         setError("Failed to load jsmediatags: " + String((err && err.message) || err));
-        setCoverProgress(null);
+        progress.set(null);
+        setBatch(null);
         setWorking(false);
         return;
       }
 
       let target;
       try {
-        setCoverProgress("Finding audio scenes without covers...");
-        target = await findAudioScenesMissingCover(tag.id);
+        progress.set("Finding audio scenes without covers...");
+        target = (await findAudioScenesMissingCover(tag.id)).scenes;
       } catch (err) {
         setError("Failed to find scenes: " + String((err && err.message) || err));
-        setCoverProgress(null);
+        progress.set(null);
+        setBatch(null);
         setWorking(false);
         return;
       }
 
-      let extracted = 0;
-      let skipped = 0;
-      let lastError = null;
+      // One counter per outcome. "had no embedded art" and "the server refused
+      // the request" were the same bucket before, which is how a 401 on an
+      // API-key install turned into "your library has no covers".
+      const stats = {
+        total: target.length,
+        cover: 0,
+        noart: 0,
+        unsupported: 0,
+        unauthorized: 0,
+        network: 0,
+        http: 0,
+        parse: 0,
+        write: 0,
+        fallback: 0,
+      };
+      let cancelled = false;
+      let processed = 0;
+      let nextMilestone = 0.25;
+
       for (let i = 0; i < target.length; i++) {
+        if (cancelBatch.current) {
+          cancelled = true;
+          break;
+        }
         const scene = target[i];
-        setCoverProgress("Extracting " + (i + 1) + " / " + target.length + "...");
-        try {
-          const dataUrl = await extractCoverFromScene(scene.id);
-          if (dataUrl) {
-            await updateSceneCover(scene.id, dataUrl);
-            extracted += 1;
-          } else {
-            skipped += 1;
+        processed += 1;
+        // The progress text is throttled (see createProgressThrottle): one
+        // state update per ~100 ms rather than one per scene, so a 500 scene
+        // batch no longer re-renders this page 500 times.
+        progress.set("Extracting " + (i + 1) + " / " + target.length + "...");
+        const result = await extractCoverFromScene(scene);
+        if (result.fallback) stats.fallback += 1;
+
+        if (result.outcome === "cover") {
+          try {
+            await updateSceneCover(scene.id, result.dataUrl);
+            stats.cover += 1;
+          } catch (err) {
+            console.warn("AudioSupport: could not save the cover for scene " + scene.id, err);
+            stats.write += 1;
           }
-        } catch (err) {
-          console.warn("AudioSupport: embedded cover extraction failed for scene " + scene.id, err);
-          skipped += 1;
-          lastError = err;
+        } else if (result.outcome === "noart" || result.outcome === "unsupported") {
+          stats[result.outcome] += 1;
+        } else {
+          console.warn(
+            "AudioSupport: embedded cover extraction failed for scene " + scene.id + " (" + result.outcome + "): " + result.detail
+          );
+          stats[result.outcome] = (stats[result.outcome] || 0) + 1;
+        }
+
+        // A screen reader gets the milestones, not every row: the visible
+        // counter changes too often to be a live region.
+        if (target.length > 0 && (i + 1) / target.length >= nextMilestone) {
+          setBatchAnnouncement("Extracted " + stats.cover + " of " + target.length + " covers");
+          nextMilestone += 0.25;
         }
       }
 
       try {
         const refreshed = await findAudioScenes(tag.id);
-        setAudioScenes(refreshed);
+        setAudioScenes(refreshed.scenes);
+        setScenesTruncated(refreshed.truncated);
       } catch (err) {
         console.error("AudioSupport: failed to refresh scenes after extraction", err);
       }
 
-      setCoverProgress(null);
-      let msg = "Extracted " + extracted + " cover" + (extracted === 1 ? "" : "s") + " from " + target.length + " scene" + (target.length === 1 ? "" : "s") + " (" + skipped + " had no embedded art).";
-      if (lastError) {
-        msg += " Some formats (e.g. OGG) may not be supported.";
-      }
-      setMessage(msg);
+      progress.flush();
+      progress.set(null);
+      setSceneCounts(null);
+      const summary = shared.coverSummary(stats) +
+        (cancelled ? " Cancelled after " + processed + " of " + stats.total + " scene(s)." : "");
+      setBatchAnnouncement(summary);
+      setMessage(summary);
+      setBatch(null);
       setWorking(false);
     }
 
@@ -2158,6 +2453,16 @@
       "div",
       { className: "audio-support-settings" },
       h("h1", { className: "audio-support-settings__header" }, "Audio Support"),
+      // The read capped at the page ceiling: say so rather than letting a
+      // partial list look like the whole library.
+      scenesTruncated
+        ? h(
+            "p",
+            { className: "audio-support-settings__hint audio-support-settings__truncated", role: "status" },
+            "This library has more audio scenes than one page read can carry: " + audioScenes.length +
+              " scenes are listed here, and the lists below show only those. Use Settings > Tasks for a full pass."
+          )
+        : null,
       error
         ? h(
             "div",
@@ -2174,7 +2479,10 @@
         ? h(
             "div",
             { className: "audio-support-settings__message" },
-            message,
+            // The text is the live region and the box is not: it holds the
+            // dismiss button, and a status region that wraps a button makes a
+            // screen reader read a control group as status text.
+            h("span", { role: "status", "aria-live": "polite" }, message),
             h(
               "button",
               {
@@ -2370,6 +2678,12 @@
             tag: tag,
             working: working,
             coverProgress: coverProgress,
+            batch: batch,
+            announcement: batchAnnouncement,
+            onCancelBatch: function () {
+              cancelBatch.current = true;
+              setBatchAnnouncement("Cancelling\u2026");
+            },
             onGenerateDefault: handleGenerateCovers,
             onExtractEmbedded: handleExtractEmbeddedCovers,
           })
