@@ -447,8 +447,8 @@ AGENTS.md                   # architecture + conventions (this file)
   single-use code and a `?deal=` link. The partner must be signed in to the same
   Stash instance. The draw only activates an inactive trigger; it does not edit
   the move library.
-- **Hardware bridge (0.16.4: one connection, bounded timers).** `hardware`
-  config is opt-in and disabled by default. Completed moves reuse a module-level
+- **Hardware bridge is closed by a feature flag (0.16.6).** The Intiface/Buttplug bridge has not been verified against a real device, so it is not reachable: `HARDWARE_UI_ENABLED = false` in `QuestingAdventurerSettings.js` makes `renderHardwarePanel()` return `null` (no settings entry), and `HARDWARE_BRIDGE_ENABLED = false` in `QuestingAdventurer.js` makes `dispatchHardwareCommand()` return before reading config or creating a socket; `loadState` also tears down any socket left over while the flag is off. Stored `hardware` config is still preserved by saves. Keep both flags false until end-to-end device testing, and re-enable them together (plus the panel/runtime tests) only after that.
+  The implementation stays in place behind those flags: `hardware` config is opt-in and disabled by default; completed moves reuse one module-level
   `hwSocket`/`hwDeviceIndex` (only one `new WebSocket(` in the overlay): a ready
   socket sends `ScalarCmd` directly without a handshake/scan, an in-flight
   handshake is not duplicated, and `DeviceAdded` caches the device index. The
@@ -456,10 +456,10 @@ AGENTS.md                   # architecture + conventions (this file)
   (`clearHardwareTimers`); failures close the socket, bump `hwEpoch` so late
   events are ignored, and back off 2 s doubling to 30 s, reset on success.
   `teardownHardware()` runs on `pagehide` and when the stored hardware block is
-  removed or its URL/`enabled` changes. No hardware data is persisted. Treat the
-  bridge as experimental; browser mixed-content rules can still block
-  `ws://localhost` from an HTTPS Stash origin, and the settings page's
-  "Test connection" remains a one-shot socket.
+  removed or its URL/`enabled` changes. No hardware data is persisted. Browser
+  mixed-content rules can still block `ws://localhost` from an HTTPS Stash
+  origin, and the settings page's "Test connection" remains a one-shot socket
+  for when the panel is re-enabled.
 - **Settings migrations.** Both surfaces preserve `sceneTagIds`,
   `markerTagIds`, and `hardware` when saving; new triggers initialize the tag
   pools to empty arrays.

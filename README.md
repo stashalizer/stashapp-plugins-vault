@@ -98,11 +98,12 @@ Saves happen as you edit, and the page says so: a line under the title shows **S
 - **Tag-triggered combos** — a tag bound to a trigger/move under **Tag Bindings** activates that combo the moment a scene carrying the tag opens, so the overlay already lists the right quest without pressing Penalty.
 - **Playback rules** — bind a trigger to a scene (opens it automatically) or to one of that scene's markers (fires when the playhead crosses it), optionally attaching a move at the same moment. Configured per trigger under Settings: paste a scene ID or URL, pick "On scene open" or a marker, pick the move, and tick **Re-arm** if the trigger should come back after a Reward clears it. Crossings are detected, not sampled: scrubbing over a marker does not fire it, and an explicit × on the trigger suppresses its rules for the rest of the session.
 - **Partner deal** — create a one-time, 10-minute link so a partner signed in to the same Stash instance can draw one inactive trigger.
-- **Hardware bridge (experimental)** — opt-in local Intiface connection on move completion.
+- **Hardware bridge** — not available in this release: the Intiface/Buttplug connection settings panel and runtime dispatch are disabled pending verification against real hardware.
 
 ### Known limitations
 
 - The overlay does not live-reflect settings changes while it is open — navigate away and back (or reload) to pick them up. The settings page is the careful side: each save re-reads the stored config and rewrites only the lists you changed, so saving there does not revert what the overlay saved meanwhile.
+- The experimental Intiface/Buttplug hardware bridge is closed in this release (no settings entry, no WebSocket opened on move completion); it will return once it has been tested with a real device.
 - A brief flash can occur between React unmounting the player area and the overlay re-injecting on SPA navigation — this is expected and resolves instantly.
 
 ---

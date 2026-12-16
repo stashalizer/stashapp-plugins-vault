@@ -46,6 +46,11 @@
   // already lifted to its 0.68 legibility floor.
   const MIN_OPACITY = 0.68;
   const DEFAULT_OPACITY = 0.72;
+  // Hardware bridge (Intiface/Buttplug) stays closed until it can be verified
+  // against a real device. The panel is not rendered and no settings entry is
+  // reachable while this is false; stored `hardware` data is still preserved
+  // by every save. Flip to true once hardware has been tested end to end.
+  const HARDWARE_UI_ENABLED = false;
 
   function makeDealCode() {
     const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -912,6 +917,7 @@
     }
 
     function renderHardwarePanel() {
+      if (!HARDWARE_UI_ENABLED) return null;
       return h("section", { className: "questing-adventurer-settings__deal" },
         h("h2", null, "Hardware bridge (experimental)"),
         h("p", { className: "questing-adventurer-settings__deal-hint" },

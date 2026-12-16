@@ -56,6 +56,11 @@
   const DEFAULT_PANEL_POS = { top: 8, right: 8 };
   const DEFAULT_PANEL_WIDTH = 360;
   const PANEL_ID = "questing-adventurer-panel";
+  // Hardware bridge (Intiface/Buttplug) is closed: it has not been verified
+  // against a real device, so a completion must never open a socket. Every
+  // runtime entry checks this flag; the settings panel is hidden by its own
+  // flag in QuestingAdventurerSettings.js. Flip both after device testing.
+  const HARDWARE_BRIDGE_ENABLED = false;
 
   let state = {
     moves: [],
@@ -665,6 +670,7 @@
   }
 
   function dispatchHardwareCommand() {
+    if (!HARDWARE_BRIDGE_ENABLED) return;
     if (!hardwareConfig.enabled || !hardwareConfig.url) return;
     if (typeof WebSocket !== "function") return;
     if (hardwareInBackoff()) return;
@@ -2111,6 +2117,7 @@
         // No hardware block at all: nothing is enabled, so nothing may stay open.
         teardownHardware();
       }
+      if (!HARDWARE_BRIDGE_ENABLED && hwSocket) teardownHardware();
       if (
         stored.panelSize &&
         typeof stored.panelSize.width === "number" &&
